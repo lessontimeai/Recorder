@@ -21,7 +21,7 @@
                         <p class="feature"><span class="feature-icon">✓</span> Easy capture for Screen and Audio</p>
                         <p class="feature"><span class="feature-icon">✓</span> Unlimited 4k Capture</p>
                         <p class="feature"><span class="feature-icon">✓</span> Optional webcam square in the bottom-right corner</p>
-                        <p class="feature"><span class="feature-icon">✓</span> Save instantly as MP4 files (or WebM for compatibility)</p>
+                        <p class="feature"><span class="feature-icon">✓</span> Save screen and webcam recordings as MP4 files</p>
                     </div>
                     
                     <div class="pro-callout">
@@ -43,6 +43,7 @@
                 <p id="webcam-tip" class="subtitle">Add your webcam to the bottom-right corner of the saved video.</p>
                 <button id="facemesh-btn" class="actionbutton" style="background-color: blue;">Recording with Face Mesh</button>
                 <p class="timer" id="timer"></p>
+                <p id="recording-status" role="status"></p>
                 <p id="recording-error" role="alert"></p>
                 <button id="download-btn">Download Latest Recording</button>
 
@@ -60,11 +61,16 @@
 
     <video id="webcam-preview" autoplay muted playsinline hidden aria-label="Webcam preview"></video>
 
+    <script src="mp4-export.js"></script>
     <script src="recorder.js"> </script>
     <div id="playercontainer"  style="display: none;"> 
         <button id="playerclose" class="actionbutton" style="margin: 0px; border-radius: 0px;">Close</button>
         <video id="videoplayer" ></video>
     </div>
     <button id="delete-all-btn" class="delete-all">Delete All Recordings</button>
+    <footer>
+        <a href="privacy.html" target="_blank" rel="noopener">Privacy policy</a>
+        · <a href="open-source.html" target="_blank" rel="noopener">Open-source software</a>
+    </footer>
 </body>
 </html>

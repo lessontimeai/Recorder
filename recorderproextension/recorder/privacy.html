@@ -1,74 +1,52 @@
-<pre>
-    Privacy Policy for Screen Recorder Pro
-    Last Updated: September 7, 2026
-    
-    1. Introduction
-    Screen Recorder Pro ("we", "our", or "the extension") is committed to protecting your privacy. This privacy policy explains how our Chrome extension handles your data.
-    
-    2. Data Collection and Usage
-    Our extension collects and processes the following data ONLY during active recording sessions:
-    - Screen content (when screen recording permission is granted)
-    - Webcam video feed (when camera permission is granted)
-    - Audio from microphone (when microphone permission is granted)
-    
-    Important: All data processing occurs locally on your device. We do NOT:
-    - Collect personal information
-    - Store data on external servers
-    - Track user behavior
-    - Use cookies
-    - Share any data with third parties
-    
-    3. Data Storage
-    - All recordings are stored locally in your browser's IndexedDB storage
-    - Recordings remain on your device until you manually delete them
-    - No data is transmitted to external servers
-    - The optional webcam overlay is combined with your screen locally in the extension
-    
-    4. Required Permissions
-    The extension requires the following permissions:
-    - Screen capture: To record your screen content
-    - Webcam access: Only for Screen + Webcam Recording
-    - Microphone access: For audio recording
-    - Storage: To save recordings locally
-    
-    5. Third-Party Libraries
-    Recording uses built-in browser APIs. No third-party recording or face tracking libraries are loaded.
-    
-    6. Data Security
-    - All processing occurs in your browser
-    - No external network connections are made
-    - No authentication or user accounts required
-    - Data never leaves your device
-    
-    7. User Rights
-    You have complete control over your data:
-    - View all recordings in the extension interface
-    - Download recordings to your local device
-    - Delete recordings at any time
-    - Control permission access through Chrome settings
-    
-    8. Children's Privacy
-    Our extension does not knowingly collect any personal information from children under 13 years of age.
-    
-    9. Changes to Privacy Policy
-    We may update this privacy policy from time to time. Any changes will be reflected in the "Last Updated" date.
-    
-    10. Contact Information
-    For questions about this privacy policy or the extension's privacy practices, please contact us at [Your Contact Information].
-    
-    11. Compliance
-    This extension complies with:
-    - Chrome Web Store Developer Program Policies
-    - Google's Privacy Requirements for Chrome Extensions
-    - GDPR (General Data Protection Regulation)
-    - CCPA (California Consumer Privacy Act)
-    
-    12. Data Deletion
-    To remove all data stored by the extension:
-    1. Right-click the extension icon
-    2. Select "Remove from Chrome"
-    3. Select "Remove" in the confirmation dialog
-    This will delete all locally stored recordings and settings.
-    
-    Note: This privacy policy covers the extension's core functionality. Your use of the extension constitutes acceptance of these privacy practices.
-    </pre>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RecorderPro — Privacy policy</title>
+</head>
+<body>
+<main>
+    <h1>RecorderPro privacy policy</h1>
+    <p>Last updated: September 13, 2026</p>
+    <h2>Recording and processing</h2>
+    <p>When you start a recording and grant access, RecorderPro captures the screen,
+        microphone, and optionally webcam you select. Capture stops when you stop
+        recording or end screen sharing. MP4 preparation continues locally after
+        capture stops and can be retried from a saved recording.</p>
+    <p>The extension does not upload recordings, send recording content to its
+        developer, or include analytics or advertising trackers. Screen and webcam
+        content can contain personal information; you control what you capture.</p>
+    <h2>Local storage</h2>
+    <p>Recordings are stored in your browser's IndexedDB. The source recording is
+        saved before MP4 preparation. A successful conversion replaces that source
+        with the finalized MP4. If conversion fails or is interrupted, the source
+        remains available for retry, download or deletion. Thumbnails and recording
+        timestamps are also stored locally.</p>
+    <p>Local settings record whether the welcome screen was dismissed and the
+        recording trial count. These settings are not sent to the developer.</p>
+    <h2>Permissions and bundled software</h2>
+    <p>Chrome asks for screen and microphone access when needed. Camera access is
+        requested only for screen-plus-webcam recording. MP4 preparation uses a
+        bundled LGPL version of FFmpeg that runs on your device without downloading
+        code or sending recordings to a server. See <a href="open-source.html">the
+        open-source software notice</a> for licenses and source.</p>
+    <h2>External links</h2>
+    <p>The payment link opens Stripe, and the Face Mesh button opens the LessonTime
+        web recorder. Other links open the developer website or Chrome Web Store.
+        Those websites have their own privacy practices. Opening a link does not
+        automatically transfer your saved extension recordings to that site.</p>
+    <h2>Your controls</h2>
+    <p>You can play, download and delete saved recordings in the extension. Deleting
+        a recording removes its stored video or audio and thumbnail. Downloaded
+        files remain wherever you saved them and must be deleted separately.
+        You can also revoke device permissions through Chrome's settings.</p>
+    <p>Removing the extension removes its extension storage. Browser storage can
+        also be cleared through browser controls; keep downloads of recordings
+        you need to retain.</p>
+    <h2>Developer website</h2>
+    <p><a href="https://lessontime.ai/" target="_blank" rel="noopener">LessonTime</a></p>
+    <p><a href="index.html">Back to recorder</a></p>
+</main>
+</body>
+</html>

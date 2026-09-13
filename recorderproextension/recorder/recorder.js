@@ -14,6 +14,7 @@ const recordingButtons = [
 ];
 const webcamPreview = document.getElementById('webcam-preview');
 const recordingError = document.getElementById('recording-error');
+const recordingStatus = document.getElementById('recording-status');
 
 // Stream references
 let screenStream = null;
@@ -128,6 +129,7 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('playerclose')?.addEventListener('click', closeVideoPlayer);
 
     document.getElementById('delete-all-btn')?.addEventListener('click', async () => {
+        if (saving) return;
         if (confirm('Are you sure you want to delete ALL recordings? This action cannot be undone!')) {
             await deleteAllRecordings();
         }
@@ -136,18 +138,43 @@ document.addEventListener('DOMContentLoaded', () => {
 
 // Recording functions
 
-// Choose a video container/codec that is both recordable and reliably
-// playable in the browser, preferring real MP4, then native WebM codecs.
-function pickVideoFormat() {
-    const candidates = [
-        { mimeType: 'video/mp4;codecs=avc1', fileExtension: 'mp4' },
-        { mimeType: 'video/mp4', fileExtension: 'mp4' },
-        { mimeType: 'video/webm;codecs=vp9', fileExtension: 'webm' },
-        { mimeType: 'video/webm;codecs=vp8', fileExtension: 'webm' },
-        { mimeType: 'video/webm', fileExtension: 'webm' },
-    ];
-    return candidates.find(c => MediaRecorder.isTypeSupported(c.mimeType))
-        ?? { mimeType: 'video/webm', fileExtension: 'webm' };
+// The LGPL converter copies H.264 video; it does not contain a video encoder.
+function supportedRecordingTypes(mode) {
+    return (mode === 'audio' ? ['audio/webm'] : [
+        'video/mp4;codecs="avc1,mp4a.40.2"',
+        'video/mp4;codecs="avc1,opus"'
+    ]).filter(type => MediaRecorder.isTypeSupported(type));
+}
+
+function recordingEncoderError(mode, cause) {
+    const error = new Error(mode === 'audio'
+        ? 'Chrome could not start the audio encoder.'
+        : 'Chrome could not start H.264 recording. MP4 video recording requires H.264 support. Try updating Chrome or choosing a smaller capture area.');
+    error.encoderUnavailable = true;
+    error.cause = cause;
+    return error;
+}
+
+function startMediaRecorder(stream, mode, videoBitsPerSecond, handlers) {
+    let lastError;
+    for (const mimeType of supportedRecordingTypes(mode)) {
+        let recorder;
+        try {
+            const options = { mimeType };
+            if (videoBitsPerSecond) options.videoBitsPerSecond = videoBitsPerSecond;
+            recorder = new MediaRecorder(stream, options);
+            Object.assign(recorder, handlers);
+            recorder.start(1000);
+            return recorder;
+        } catch (error) {
+            lastError = error;
+            if (recorder) {
+                recorder.ondataavailable = recorder.onstop = recorder.onerror = null;
+                if (recorder.state !== 'inactive') recorder.stop();
+            }
+        }
+    }
+    throw recordingEncoderError(mode, lastError);
 }
 
 async function startRecording(mode = 'screen') {
@@ -167,11 +194,13 @@ async function startRecording(mode = 'screen') {
     preparing = true;
     updateRecordingButtons();
     recordingError.textContent = '';
+    recordingStatus.textContent = '';
     downloadBtn.style.display = 'none';
     recordedChunks = [];
     mediaRecorder = null;
 
     try {
+        if (!supportedRecordingTypes(mode).length) throw recordingEncoderError(mode);
         // Keep the existing microphone-first flow for screen and audio modes.
         // Webcam mode opens the screen picker directly from the button click.
         if (mode !== 'webcam') {
@@ -236,61 +265,57 @@ async function startRecording(mode = 'screen') {
             return;
         }
 
-        // Pick the best codec the browser can both RECORD and PLAY BACK.
-        // Note: Chrome can record "video/webm;codecs=h264" but cannot decode
-        // it, which produces files with audio but a black picture — so it is
-        // deliberately excluded here.
-        const { mimeType, fileExtension } = mode !== 'audio'
-            ? pickVideoFormat()
-            : { mimeType: 'audio/webm', fileExtension: 'webm' };
-
-        const options = { mimeType };
-        if (videoBitsPerSecond) {
-            options.videoBitsPerSecond = videoBitsPerSecond;
-        }
-
-        mediaRecorder = new MediaRecorder(combinedStream, options);
-
-        mediaRecorder.ondataavailable = (event) => {
+        const handlers = {};
+        handlers.ondataavailable = (event) => {
             if (event.data.size > 0) {
                 recordedChunks.push(event.data);
             }
         };
 
-        mediaRecorder.onstop = async () => {
+        handlers.onstop = async (event) => {
             recording = false;
             saving = true;
             stopTimer();
             stopMediaTracks();
             updateRecordingButtons();
             try {
-                const blob = new Blob(recordedChunks, { type: mimeType });
-                // A missing thumbnail must not discard an otherwise valid recording.
-                const thumbnail = mode !== 'audio' ? await generateThumbnail(blob).catch(() => null) : null;
-                if (blob.size > 0) await saveRecording(blob, thumbnail, mode, fileExtension);
+                const actualType = recordedChunks.find(chunk => chunk.type)?.type || event.target.mimeType;
+                const blob = new Blob(recordedChunks, { type: actualType });
                 recordedChunks = [];
+                if (!blob.size) throw new Error('The recorder produced no data');
+                if (mode === 'audio') {
+                    await saveRecording(blob, null, mode, 'webm');
+                } else {
+                    // Persist the source before conversion so a failure or closed tab is recoverable.
+                    const id = await saveRecording(blob, null, mode,
+                        actualType.startsWith('video/mp4') ? 'mp4' : 'webm', { pendingMp4: true });
+                    await finishMp4Recording({ id, blob, type: mode });
+                }
             } catch (error) {
                 console.error('Error processing recording:', error);
-                recordingError.textContent = 'The recording could not be saved. Please try again.';
+                recordingError.textContent = error.sourceSaved
+                    ? 'MP4 conversion could not finish. Your original recording is saved below. Choose Finish MP4 to retry, or Download original to recover it.'
+                    : 'The recording could not be saved. Please try again.';
             } finally {
                 saving = false;
+                recordingStatus.textContent = '';
                 updateRecordingButtons();
             }
         };
 
-        mediaRecorder.onerror = (event) => {
+        handlers.onerror = (event) => {
             console.error('Recording error:', event.error);
             stopRecording();
             recordingError.textContent = 'Recording stopped because of an error. Any captured footage will be saved.';
         };
-        mediaRecorder.start(1000);
+        mediaRecorder = startMediaRecorder(combinedStream, mode, videoBitsPerSecond, handlers);
         startTimer();
     } catch (err) {
-        console.error('Error accessing media devices:', err);
+        console.error('Error starting recording:', err);
         stopRecording();
-        recordingError.textContent = mode === 'webcam'
-            ? 'Could not start webcam recording. Allow screen, camera and microphone access, and try again.'
-            : 'Could not start recording. Allow the requested access and try again.';
+        recordingError.textContent = err.encoderUnavailable ? err.message : mode === 'webcam'
+            ? 'Could not start webcam recording. Check device permissions and recording support, and try again.'
+            : 'Could not start recording. Check device permissions and recording support, and try again.';
     } finally {
         preparing = false;
         if (!recording) stopMediaTracks();
@@ -349,6 +374,39 @@ function stopMediaTracks() {
 
 window.addEventListener('pagehide', stopMediaTracks);
 
+async function finishMp4Recording(record) {
+    recordingStatus.textContent = 'Preparing MP4… Keep this tab open until saving finishes.';
+    try {
+        const blob = await convertToMp4(record.blob, progress => {
+            if (!Number.isFinite(progress)) return;
+            const percent = Math.max(0, Math.min(99, Math.floor(progress * 100)));
+            recordingStatus.textContent = `Preparing MP4… ${percent}%. Keep this tab open until saving finishes.`;
+        });
+        const thumbnail = await generateThumbnail(blob).catch(() => null);
+        await saveRecording(blob, thumbnail, record.type, 'mp4', { id: record.id });
+    } catch (error) {
+        error.sourceSaved = true;
+        throw error;
+    }
+}
+
+async function retryMp4Recording(record) {
+    if (recording || preparing || saving) return;
+    saving = true;
+    recordingError.textContent = '';
+    updateRecordingButtons();
+    try {
+        await finishMp4Recording(record);
+    } catch (error) {
+        console.error('Error finishing MP4:', error);
+        recordingError.textContent = 'MP4 conversion could not finish. Your original recording is still saved. You can retry or download the original.';
+    } finally {
+        saving = false;
+        recordingStatus.textContent = '';
+        updateRecordingButtons();
+    }
+}
+
 // Thumbnail generation
 async function generateThumbnail(blob) {
     return new Promise((resolve, reject) => {
@@ -356,6 +414,18 @@ async function generateThumbnail(blob) {
         video.autoplay = true;
         video.muted = true;
         const url = URL.createObjectURL(blob);
+        const cleanup = () => {
+            clearTimeout(timeout);
+            video.pause();
+            video.removeAttribute('src');
+            video.load();
+            URL.revokeObjectURL(url);
+            video.remove();
+        };
+        const timeout = setTimeout(() => {
+            cleanup();
+            reject(new Error('Thumbnail generation timed out'));
+        }, 5000);
         video.src = url;
 
         video.addEventListener('loadeddata', () => {
@@ -366,17 +436,15 @@ async function generateThumbnail(blob) {
             ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
             
             canvas.toBlob((thumbnailBlob) => {
-                URL.revokeObjectURL(url);
-                video.remove();
+                cleanup();
                 resolve(thumbnailBlob);
             }, 'image/jpeg', 0.8);
-        });
+        }, { once: true });
 
         video.addEventListener('error', () => {
-            URL.revokeObjectURL(url);
-            video.remove();
+            cleanup();
             reject(new Error('Error generating thumbnail'));
-        });
+        }, { once: true });
     });
 }
 
@@ -391,18 +459,19 @@ function formatTimestamp(ts) {
 }
 
 // Database operations
-function saveRecording(blob, thumbnail, type, fileExtension) {
+function saveRecording(blob, thumbnail, type, fileExtension, metadata = {}) {
     const transaction = db.transaction(['recordings', 'thumbnails'], 'readwrite');
     const recordingsStore = transaction.objectStore('recordings');
     const thumbnailsStore = transaction.objectStore('thumbnails');
 
-    const recordingId = Date.now();
+    const recordingId = metadata.id ?? Date.now();
     const recording = {
         id: recordingId,
         blob: blob,
         timestamp: recordingId,
         type: type,
-        fileExtension: fileExtension || 'webm' // Default to webm if not provided
+        fileExtension: fileExtension || 'webm',
+        pendingMp4: metadata.pendingMp4 === true
     };
 
     recordingsStore.put(recording).onsuccess = () => {
@@ -413,10 +482,12 @@ function saveRecording(blob, thumbnail, type, fileExtension) {
                 thumbnail: thumbnail
             });
         }
-        loadRecordings();
     };
     return new Promise((resolve, reject) => {
-        transaction.oncomplete = resolve;
+        transaction.oncomplete = () => {
+            loadRecordings();
+            resolve(recordingId);
+        };
         transaction.onerror = () => reject(transaction.error);
         transaction.onabort = () => reject(transaction.error);
     });
@@ -469,7 +540,8 @@ function appendRecordingItem(recordingId, recording, thumbnailUrl) {
 
     const infoDiv = document.createElement('div');
     infoDiv.className = 'recording-info';
-    infoDiv.innerHTML = `<p>Recorded on: ${new Date(recording.timestamp).toLocaleString()} (${recording.type} - ${recording.fileExtension?.toUpperCase() || 'WEBM'})</p>`;
+    const formatLabel = recording.pendingMp4 ? 'MP4 conversion pending' : recording.fileExtension?.toUpperCase() || 'WEBM';
+    infoDiv.innerHTML = `<p>Recorded on: ${new Date(recording.timestamp).toLocaleString()} (${recording.type} - ${formatLabel})</p>`;
     listItem.appendChild(infoDiv);
 
     const actionsDiv = document.createElement('div');
@@ -484,7 +556,7 @@ function appendRecordingItem(recordingId, recording, thumbnailUrl) {
     };
 
     const downloadLink = document.createElement('a');
-    downloadLink.textContent = 'Download';
+    downloadLink.textContent = recording.pendingMp4 ? 'Download original' : 'Download';
     downloadLink.href = '#';
     downloadLink.onclick = (e) => {
         e.preventDefault();
@@ -502,12 +574,24 @@ function appendRecordingItem(recordingId, recording, thumbnailUrl) {
     deleteLink.className = 'delete-link';
     deleteLink.onclick = async (e) => {
         e.preventDefault();
+        if (saving) return;
         if (confirm('Are you sure you want to delete this recording?')) {
             await deleteRecording(recordingId);
         }
     };
 
-    actionsDiv.append(playLink, downloadLink, deleteLink);
+    if (recording.pendingMp4) {
+        const retryLink = document.createElement('a');
+        retryLink.textContent = 'Finish MP4';
+        retryLink.href = '#';
+        retryLink.onclick = (event) => {
+            event.preventDefault();
+            retryMp4Recording(recording);
+        };
+        actionsDiv.append(retryLink, downloadLink, deleteLink);
+    } else {
+        actionsDiv.append(playLink, downloadLink, deleteLink);
+    }
     listItem.appendChild(actionsDiv);
     document.getElementById('recordings-list').appendChild(listItem);
 }

@@ -1,0 +1,9 @@
+{
+  "name": "recorderpro-ffmpeg-lgpl-core",
+  "version": "5.1.10",
+  "private": true,
+  "description": "Custom LGPL-only FFmpeg WebAssembly module for H.264 stream copy, AAC audio and MP4 finalization",
+  "license": "LGPL-2.1-or-later",
+  "main": "ffmpeg-core.js",
+  "homepage": "https://ffmpeg.org/"
+}

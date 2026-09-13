@@ -1,9 +1,12 @@
 {
   "manifest_version": 3,
   "name": "RecorderPro",
-  "version": "1.10",
+  "version": "1.11",
   "description": "Record your screen in up to 4K with microphone audio and an optional webcam overlay.",
   "permissions": [],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';"
+  },
   "action": {
     "default_icon": {
       "16": "icon16.png",

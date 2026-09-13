@@ -1,14 +1,16 @@
 // Run with: PLAYWRIGHT_MODULE=/path/to/playwright CHROME_PATH=/path/to/chrome node --test tests/recorder.browser.cjs
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const { mkdtemp, rm } = require('node:fs/promises');
+const { mkdtemp, rm, writeFile } = require('node:fs/promises');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
 let context, profile, extensionUrl;
-const root = path.resolve(__dirname, '..');
+const root = process.env.EXTENSION_ROOT ? path.resolve(process.env.EXTENSION_ROOT) : path.resolve(__dirname, '..');
 
 before(async () => {
     profile = await mkdtemp(path.join(tmpdir(), 'recorderpro-test-'));
@@ -18,9 +20,11 @@ before(async () => {
         // Exercise normal background scheduling, without Playwright's exemptions.
         ignoreDefaultArgs: ['--disable-extensions', '--disable-background-timer-throttling',
             '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding'],
-        args: [`--disable-extensions-except=${root}`, `--load-extension=${root}`,
+        args: ['--enable-unsafe-extension-debugging',
             '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--no-sandbox']
     });
+    const browserSession = await context.browser().newBrowserCDPSession();
+    await browserSession.send('Extensions.loadUnpacked', { path: root });
     const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
     extensionUrl = worker.url().replace(/\/background\.js$/, '');
 });
@@ -32,6 +36,10 @@ after(async () => {
 
 async function openRecorder(options = {}) {
     const page = await context.newPage();
+    if (process.env.DEBUG_BROWSER) {
+        page.on('console', message => console.log(message.type(), message.text()));
+        page.on('pageerror', error => console.log(error.message));
+    }
     await page.addInitScript((options) => {
         localStorage.setItem('hasSeenWelcome', 'true');
         window.testMedia = { calls: [], tracks: [], options };
@@ -83,6 +91,13 @@ async function openRecorder(options = {}) {
             const supported = MediaRecorder.isTypeSupported.bind(MediaRecorder);
             MediaRecorder.isTypeSupported = type => !type.includes('mp4') && supported(type);
         }
+        if (options.failMp4Start) {
+            const realStart = MediaRecorder.prototype.start;
+            MediaRecorder.prototype.start = function (...args) {
+                if (this.mimeType.includes('mp4')) throw new DOMException('Encoder unavailable', 'NotSupportedError');
+                return realStart.apply(this, args);
+            };
+        }
     }, options);
     await page.goto(`${extensionUrl}/recorder/index.html`);
     await page.waitForFunction(() => typeof db !== 'undefined' && db);
@@ -115,7 +130,7 @@ async function assertReleased(page) {
 }
 
 async function savedRecording(page) {
-    return page.evaluate(async () => {
+    const record = await page.evaluate(async () => {
         const records = await new Promise((resolve, reject) => {
             const request = db.transaction('recordings').objectStore('recordings').getAll();
             request.onsuccess = () => resolve(request.result);
@@ -123,8 +138,40 @@ async function savedRecording(page) {
         });
         const record = records[0];
         window.testSavedBlob = record.blob;
-        return { type: record.type, extension: record.fileExtension, size: record.blob.size, mime: record.blob.type };
+        return { id: record.id, type: record.type, extension: record.fileExtension, size: record.blob.size, mime: record.blob.type,
+            pendingMp4: record.pendingMp4 };
     });
+    if (record.type !== 'audio' && !record.pendingMp4) {
+        assert.equal(record.extension, 'mp4');
+        assert.equal(record.mime, 'video/mp4');
+        const bytes = Buffer.from(await page.evaluate(async () => [...new Uint8Array(await testSavedBlob.arrayBuffer())]));
+        const filename = path.join(profile, 'inspect.mp4');
+        await writeFile(filename, bytes);
+        const { stdout } = await promisify(execFile)(process.env.FFPROBE_PATH || 'ffprobe',
+            ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', filename]);
+        const metadata = JSON.parse(stdout);
+        const video = metadata.streams.find(stream => stream.codec_type === 'video');
+        const audio = metadata.streams.find(stream => stream.codec_type === 'audio');
+        assert.equal(video.codec_name, 'h264');
+        assert.equal(video.codec_tag_string, 'avc1');
+        assert.equal(video.pix_fmt, 'yuv420p');
+        assert.equal(audio.codec_name, 'aac');
+        assert.ok(Number(metadata.format.duration) > 0);
+        // A finalized MP4 has its index before media data and no movie fragments.
+        const boxes = [];
+        for (let offset = 0; offset < bytes.length;) {
+            let size = bytes.readUInt32BE(offset);
+            boxes.push(bytes.toString('ascii', offset + 4, offset + 8));
+            if (size === 1) size = Number(bytes.readBigUInt64BE(offset + 8));
+            if (size === 0) break;
+            assert.ok(size >= 8);
+            offset += size;
+        }
+        assert.ok(boxes.includes('ftyp') && boxes.includes('moov') && boxes.includes('mdat'));
+        assert.ok(boxes.indexOf('moov') < boxes.indexOf('mdat'));
+        assert.ok(!boxes.includes('moof'));
+    }
+    return record;
 }
 
 async function inspectVideo(page) {
@@ -199,7 +246,7 @@ test('4K webcam video includes microphone, a square overlay, playback and downlo
 });
 
 test('webcam output continues producing frames in a hidden recorder tab', async () => {
-    const page = await openRecorder({ width: 1920, height: 1080, webmOnly: true });
+    const page = await openRecorder({ width: 1920, height: 1080 });
     await start(page, '#webcamrecord-btn');
     await page.evaluate(() => {
         testMedia.outputFrames = 0;
@@ -228,7 +275,7 @@ test('webcam output continues producing frames in a hidden recorder tab', async 
     assert.ok(count >= 40, `Only ${count} frames arrived in three background seconds`);
     await page.bringToFront();
     await stop(page, '#webcamrecord-btn');
-    assert.equal((await savedRecording(page)).extension, 'webm');
+    assert.equal((await savedRecording(page)).extension, 'mp4');
     await other.close();
     await page.close();
 });
@@ -260,7 +307,7 @@ test('audio-only recording requests only microphone and saves playable audio', a
     await stop(page, '#soundrecord-btn');
     const record = await savedRecording(page);
     assert.equal(record.type, 'audio');
-    assert.equal(record.mime, 'audio/webm');
+    assert.ok(record.mime.startsWith('audio/webm'));
     assert.ok(record.size > 1000);
     const decoded = await inspectAudio(page);
     assert.ok(decoded.duration > 0.5);
@@ -315,4 +362,192 @@ test('stopping sharing during webcam permission setup releases late-arriving tra
     await assertReleased(page);
     assert.equal(await page.locator('.recording-item').count(), 0);
     await page.close();
+});
+
+test('H.264 capture exports a seekable H.264/AAC MP4 offline', async () => {
+    const page = await openRecorder({ width: 640, height: 480 });
+    await context.setOffline(true);
+    try {
+        await start(page, '#record-btn');
+        assert.ok(await page.evaluate(() => mediaRecorder.mimeType.includes('avc1')));
+        await delay(1600);
+        await stop(page, '#record-btn');
+        await savedRecording(page);
+        const video = await inspectVideo(page);
+        assert.equal(video.width, 640);
+        assert.equal(video.height, 480);
+        assert.ok(isScreenColor(video.screen));
+        const seek = await page.evaluate(async () => {
+            const video = document.getElementById('videoplayer');
+            const target = video.duration * 0.7;
+            await new Promise(resolve => {
+                video.addEventListener('seeked', resolve, { once: true });
+                video.currentTime = target;
+            });
+            return { duration: video.duration, currentTime: video.currentTime, target };
+        });
+        assert.ok(Number.isFinite(seek.duration) && seek.duration > 1);
+        assert.ok(Math.abs(seek.currentTime - seek.target) < 0.1);
+        assert.ok((await inspectAudio(page)).duration > 1);
+        // Also exercise finalization of an already compatible H.264/AAC source.
+        await page.evaluate(async () => {
+            const blob = await convertToMp4(testSavedBlob);
+            await deleteAllRecordings();
+            await saveRecording(blob, null, 'screen', 'mp4');
+        });
+        await savedRecording(page);
+    } finally {
+        await context.setOffline(false);
+        await page.close();
+    }
+});
+
+for (const unavailable of ['webmOnly', 'failMp4Start']) {
+    test(`H.264 ${unavailable} reports the limitation and releases devices`, async () => {
+        const page = await openRecorder({ width: 640, height: 480, [unavailable]: true });
+        await page.locator('#record-btn').click();
+        await page.waitForFunction(() => !preparing && !recording);
+        assert.match(await page.locator('#recording-error').textContent(), /H.264/);
+        await assertReleased(page);
+        assert.equal(await page.locator('.recording-item').count(), 0);
+        if (unavailable === 'webmOnly') assert.deepEqual(await page.evaluate(() => testMedia.calls), []);
+        await page.close();
+    });
+}
+
+for (const failure of ['rejection', 'interrupted']) {
+    test(`MP4 conversion ${failure} preserves the source and can retry after reload`, async () => {
+        const page = await openRecorder({ width: 640, height: 480 });
+        await page.evaluate(failure => {
+            convertToMp4 = failure === 'rejection'
+                ? async () => { throw new Error('Simulated converter failure'); }
+                : () => new Promise(() => {});
+        }, failure);
+        await start(page, '#record-btn');
+        await delay(1200);
+        await page.locator('#record-btn').click();
+        await page.getByText('Finish MP4', { exact: true }).waitFor();
+        if (failure === 'rejection') {
+            await page.waitForFunction(() => !saving);
+            assert.match(await page.locator('#recording-error').textContent(), /original recording is saved/);
+        }
+        const source = await savedRecording(page);
+        assert.equal(source.pendingMp4, true);
+        assert.equal(source.extension, 'mp4');
+        assert.match(source.mime, /avc1/);
+        assert.ok(source.size > 1000);
+        await page.reload();
+        await page.getByText('Finish MP4', { exact: true }).click();
+        await page.waitForFunction(() => !saving && !document.querySelector('.recording-info').textContent.includes('pending'));
+        const finished = await savedRecording(page);
+        assert.equal(finished.id, source.id);
+        assert.equal(finished.pendingMp4, false);
+        assert.equal(await page.locator('.recording-item').count(), 1);
+        assert.equal(await page.locator('#recording-error').textContent(), '');
+        await page.close();
+    });
+}
+
+test('converter rejects corrupt input instead of labeling it MP4', async () => {
+    const page = await openRecorder();
+    const result = await page.evaluate(async () => {
+        try {
+            await convertToMp4(new Blob(['not a video'], { type: 'video/mp4' }));
+            return 'accepted';
+        } catch {
+            return 'rejected';
+        }
+    });
+    assert.equal(result, 'rejected');
+    await page.close();
+});
+
+test('bundled binary reports LGPL licensing, AAC-only encoding and no network protocols', async () => {
+    const page = await openRecorder();
+    const inspect = args => page.evaluate(args => new Promise((resolve, reject) => {
+        const worker = new Worker('../tests/ffmpeg-inspect-worker.js');
+        worker.onmessage = ({ data }) => {
+            worker.terminate();
+            if (data.error) reject(new Error(data.error));
+            else resolve(data.lines.join('\n'));
+        };
+        worker.onerror = event => { worker.terminate(); reject(new Error(event.message)); };
+        worker.postMessage(args);
+    }), args);
+    assert.match(await inspect(['-L']), /GNU Lesser General Public\s+License/);
+    const version = await inspect(['-version']);
+    assert.match(version, /5\.1\.10/);
+    assert.match(version, /--disable-gpl/);
+    assert.match(version, /--disable-nonfree/);
+    assert.doesNotMatch(version, /--enable-gpl|--enable-nonfree|--enable-libx264/);
+    const encoders = (await inspect(['-hide_banner', '-encoders'])).split('\n')
+        .filter(line => /^\s+[VAS][A-Z.]{5}\s+\w+\s/.test(line)).map(line => line.trim().split(/\s+/)[1]);
+    assert.deepEqual(encoders, ['aac']);
+    const protocols = await inspect(['-hide_banner', '-protocols']);
+    assert.match(protocols, /file/);
+    assert.doesNotMatch(protocols, /https?|tcp|udp|tls/);
+    await page.close();
+});
+
+test('unsupported legacy WebM remains recoverable without a video encoder', async () => {
+    const page = await openRecorder({ width: 640, height: 480 });
+    const source = await page.evaluate(async () => {
+        const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const screen = await navigator.mediaDevices.getDisplayMedia({ video: true });
+        const stream = new MediaStream([...screen.getTracks(), ...mic.getTracks()]);
+        const recorder = new MediaRecorder(stream, { mimeType: 'video/webm;codecs="vp8,opus"' });
+        const chunks = [];
+        await new Promise(resolve => {
+            recorder.ondataavailable = event => chunks.push(event.data);
+            recorder.onstop = resolve;
+            recorder.start();
+            setTimeout(() => recorder.stop(), 1200);
+        });
+        stream.getTracks().forEach(track => track.stop());
+        const blob = new Blob(chunks, { type: recorder.mimeType });
+        return { id: await saveRecording(blob, null, 'screen', 'webm', { pendingMp4: true }), size: blob.size };
+    });
+    await page.getByText('Finish MP4', { exact: true }).click();
+    await page.waitForFunction(() => !saving && document.getElementById('recording-error').textContent);
+    const retained = await savedRecording(page);
+    assert.equal(retained.id, source.id);
+    assert.equal(retained.size, source.size);
+    assert.equal(retained.extension, 'webm');
+    assert.equal(retained.pendingMp4, true);
+    await page.getByText('Download original', { exact: true }).waitFor();
+    await page.close();
+});
+
+test('open-source notice provides the matching source and build files offline', async () => {
+    const page = await openRecorder();
+    const popup = page.waitForEvent('popup');
+    await page.getByText('Open-source software', { exact: true }).click();
+    const notice = await popup;
+    await notice.waitForLoadState();
+    await context.setOffline(true);
+    try {
+        const checked = await notice.evaluate(async () => {
+            const info = await (await fetch('vendor/ffmpeg/build-info.json')).json();
+            const files = Object.keys(info.sha256);
+            for (const file of files) {
+                const response = await fetch(`vendor/ffmpeg/${file}`);
+                if (!response.ok) throw new Error(`Missing source/build file: ${file}`);
+                const hash = await crypto.subtle.digest('SHA-256', await response.arrayBuffer());
+                const actual = [...new Uint8Array(hash)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+                if (actual !== info.sha256[file]) throw new Error(`Build hash mismatch: ${file}`);
+            }
+            const links = [...document.querySelectorAll('a')].map(link => link.getAttribute('href'));
+            for (const link of links) {
+                if (!(await fetch(link)).ok) throw new Error(`Broken notice link: ${link}`);
+            }
+            return files;
+        });
+        assert.ok(checked.includes('source/ffmpeg-5.1.10.tar.xz'));
+        assert.ok(checked.includes('source/wasm.patch'));
+        assert.ok(checked.includes('source/build.sh'));
+    } finally {
+        await context.setOffline(false);
+        await notice.close();
+        await page.close();
+    }
 });

@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RecorderPro — Open-source software</title>
+</head>
+<body>
+    <main>
+        <h1>Open-source software</h1>
+        <p>RecorderPro uses FFmpeg 5.1.10, licensed under the GNU Lesser General
+            Public License, version 2.1 or later, to prepare MP4 recordings locally.
+            FFmpeg is copyright its contributors; their notices are retained in
+            the source included below. FFmpeg is supplied without warranty, as
+            described in its license.</p>
+        <p>You may modify this extension for your own use and reverse engineer it
+            to debug modifications to its LGPL components. You may rebuild and
+            replace the separately loaded FFmpeg module. No extension term
+            restricts these rights.</p>
+        <ul>
+            <li><a href="vendor/ffmpeg/COPYING.LGPLv2.1">LGPL 2.1 license</a></li>
+            <li><a href="vendor/ffmpeg/COPYING.GPLv2">GPL 2 license referenced by the LGPL</a></li>
+            <li><a href="vendor/ffmpeg/README.md">Source, build and replacement instructions</a></li>
+            <li><a href="vendor/ffmpeg/source/ffmpeg-5.1.10.tar.xz" download>Download FFmpeg source</a></li>
+            <li><a href="vendor/ffmpeg/source/wasm.patch" download>Download all FFmpeg modifications</a></li>
+            <li><a href="vendor/ffmpeg/source/build.sh" download>Download the build script</a></li>
+            <li>JavaScript interface source:
+                <a href="vendor/ffmpeg/source/bind/bind.js" download>bind.js</a>,
+                <a href="vendor/ffmpeg/source/bind/export.js" download>export.js</a>,
+                <a href="vendor/ffmpeg/source/bind/export-runtime.js" download>export-runtime.js</a></li>
+            <li><a href="vendor/ffmpeg/build-info.json">Build versions, features and checksums</a></li>
+        </ul>
+        <p>The source archive, modifications, interface files, and build script
+            together provide the complete corresponding source for the FFmpeg
+            module. All are included with this extension and available offline.</p>
+        <h2>Additional notices</h2>
+        <ul>
+            <li><a href="vendor/ffmpeg/COPYING.ffmpeg-wasm">ffmpeg.wasm JavaScript bindings — MIT</a></li>
+            <li><a href="vendor/ffmpeg/COPYING.Emscripten">Emscripten runtime and Node.js portions — MIT / NCSA</a></li>
+            <li><a href="vendor/ffmpeg/COPYING.musl">musl runtime notices</a></li>
+            <li><a href="vendor/ffmpeg/COPYING.compiler-rt">LLVM compiler runtime notices</a></li>
+        </ul>
+        <p><a href="index.html">Back to recorder</a></p>
+    </main>
+</body>
+</html>

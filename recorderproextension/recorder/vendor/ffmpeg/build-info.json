@@ -1,0 +1,49 @@
+{
+  "license": "LGPL-2.1-or-later",
+  "ffmpeg_version": "5.1.10",
+  "ffmpeg_source_url": "https://ffmpeg.org/releases/ffmpeg-5.1.10.tar.xz",
+  "wrapper_commit": "f876f907c7e9b9bf51d4ed0b913a855a63ae63fc",
+  "emscripten_version": "3.1.40",
+  "emscripten_toolchain": "c3122846bb040798aab975f61008c37eb19476de",
+  "modified": "2026-09-13",
+  "encoders": [
+    "aac"
+  ],
+  "decoders": [
+    "aac",
+    "h264",
+    "opus"
+  ],
+  "demuxers": [
+    "mov"
+  ],
+  "muxers": [
+    "mov",
+    "mp4"
+  ],
+  "protocols": [
+    "file"
+  ],
+  "gpl": false,
+  "nonfree": false,
+  "external_codec_libraries": [],
+  "sha256": {
+    "COPYING.Emscripten": "620a78084fc7ca97c0b5dea9abf891f3ffcadfdbf305276f099c9c4e12fc1d86",
+    "COPYING.GPLv2": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643",
+    "COPYING.LGPLv2.1": "246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30",
+    "COPYING.compiler-rt": "1a8f1058753f1ba890de984e48f0242a3a5c29a6a8f2ed9fd813f36985387e8d",
+    "COPYING.ffmpeg-wasm": "3e123e29517d76504ffce77b3f8e2ccffd4712493f27694b0aba3e376676459f",
+    "COPYING.musl": "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af",
+    "ffmpeg-core.js": "1e79afe3ca6139904d83754e85457cd9266d41eab30622261fcb4597605b098a",
+    "ffmpeg-core.wasm": "695ed9defd10f65e003ffe44f8f0ec9a7120f5815cfafef57e68b3162e7f6dff",
+    "source/bind/bind.js": "3564d08e42a448d0cc9b2d867ee544ed837f807be73b34c84dd3ae009ddc28bb",
+    "source/bind/export-runtime.js": "3046568815b9648e35fd89b973713a4f80fa4a6c112b5f5cbc2fd9f3458de78b",
+    "source/bind/export.js": "2e6c21c28b9e4972a745f91abc483e2d947689622cc51221954b9bf5ca7e144c",
+    "source/build.sh": "acd6c5952a43ece36faf5dc68735c4984605aa4ca5e858d2b5a16a66222893ee",
+    "source/config/config.h": "37afe89738840fda51297e7493161a06dad8b5de61473a1d2196b0ced30b2627",
+    "source/config/config.mak": "a5502cb9cf3c1c50fa5f949a71bf8f580deada76ee54669fafbff051e5b827f2",
+    "source/config/config_components.h": "f15b1046b94334c027eab193695a7fae585036f69c5bb106d479bc021f9037dc",
+    "source/ffmpeg-5.1.10.tar.xz": "392306d6fc45dab0e9e0ea55381e071842e83a2fb31d320aeda40477a7766293",
+    "source/wasm.patch": "500407ebe6ca60ae916d1f291e07dbce2c58ca61f166ac57044053a1dea7f5b3"
+  }
+}
