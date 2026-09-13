@@ -15,30 +15,35 @@
                 
                 <!-- Improved Welcome Modal -->
                 <div id="firstmodal" class="pro-modal">
-                    <h2 class="modal-title">Welcome to LessonTime Recorder Pro</h2>
+                    <h2 class="modal-title">Welcome to LessonTime Screen Recorder Pro</h2>
                     
                     <div class="features-container">
                         <p class="feature"><span class="feature-icon">✓</span> Easy capture for Screen and Audio</p>
-                        <p class="feature"><span class="feature-icon">✓</span> Unique face mesh technology for preserving privacy</p>
+                        <p class="feature"><span class="feature-icon">✓</span> Unlimited 4k Capture</p>
+                        <p class="feature"><span class="feature-icon">✓</span> Optional webcam square in the bottom-right corner</p>
                         <p class="feature"><span class="feature-icon">✓</span> Save instantly as MP4 files (or WebM for compatibility)</p>
                     </div>
                     
                     <div class="pro-callout">
-                        <p class="pro-offer">Activate Pro for unlimited recording 
-                                             time and all premium features</p>
+                        <p class="pro-offer">Activate Pro for unlimited recording time and all premium features</p>
                     </div>
                     
-                    <a id="spay" href="https://buy.stripe.com/fZe8wR3ahc72fwQ3ci"> Use now - One time payment $5 </a>
+                    <a id="spay" href="https://buy.stripe.com/fZe8wR3ahc72fwQ3ci"> Pay Once <br> Use Unlimited Times: $5 </a>
+                    <br>
+                    <br>
                     <a href="https://chromewebstore.google.com/detail/recorder/ghdjpebhfgblckpkcfnegpalknklahkl?authuser=3&hl=tr">Go to free version >></a>                    
-
+                    <a href="https://neyse.lessontime.ai/">More Apps >></a>
                     <p class="start-tip">To begin recording, please select "Entire Screen" to capture all applications</p>
 
                 </div>
                 
                 <button id="record-btn" class="actionbutton">Screen Recording</button>
                 <button id="soundrecord-btn" class="actionbutton">Sound Recording</button>
+                <button id="webcamrecord-btn" class="actionbutton" aria-describedby="webcam-tip">Screen + Webcam Recording</button>
+                <p id="webcam-tip" class="subtitle">Add your webcam to the bottom-right corner of the saved video.</p>
                 <button id="facemesh-btn" class="actionbutton" style="background-color: blue;">Recording with Face Mesh</button>
                 <p class="timer" id="timer"></p>
+                <p id="recording-error" role="alert"></p>
                 <button id="download-btn">Download Latest Recording</button>
 
             </div>
@@ -53,7 +58,7 @@
         </div>
     </div>
 
-    <video id="screenvideo" autoplay muted playsinline style="display: none;"></video>
+    <video id="webcam-preview" autoplay muted playsinline hidden aria-label="Webcam preview"></video>
 
     <script src="recorder.js"> </script>
     <div id="playercontainer"  style="display: none;"> 

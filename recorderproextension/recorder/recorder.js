@@ -1,17 +1,28 @@
 // Recording state variables
 let recording = false;
+let preparing = false;
+let saving = false;
 let mediaRecorder;
 let recordedChunks = [];
 let timerElement = document.getElementById('timer');
-let recordBtn = document.getElementById('record-btn');
 let downloadBtn = document.getElementById('download-btn');
 let timerInterval;
+const recordingButtons = [
+    { mode: 'screen', id: 'record-btn', label: 'Screen Recording' },
+    { mode: 'audio', id: 'soundrecord-btn', label: 'Sound Recording' },
+    { mode: 'webcam', id: 'webcamrecord-btn', label: 'Screen + Webcam Recording' }
+];
+const webcamPreview = document.getElementById('webcam-preview');
+const recordingError = document.getElementById('recording-error');
 
 // Stream references
 let screenStream = null;
 let micStream = null;
 let combinedStream = null;
-let recordMode = 'screen'; // 'screen' or 'audio'
+let webcamStream = null;
+let overlayWorker = null;
+let overlayTrack = null;
+let recordMode = 'screen'; // 'screen', 'audio', or 'webcam'
 
 // Initialize IndexedDB
 let db;
@@ -68,11 +79,22 @@ request.onsuccess = (event) => {
 
 // Timer functions
 function startTimer() {
-    let seconds = 0;
-    timerInterval = setInterval(() => {
-        seconds++;
-        timerElement.textContent = `Recording: ${seconds} sec`;
-    }, 1000);
+    // Anchor to the wall clock instead of counting ticks. setInterval drifts
+    // and is throttled when the tab is backgrounded, so counting ticks makes
+    // the displayed time fall behind the actual recording length. Computing
+    // elapsed time from a start timestamp stays accurate regardless.
+    const startedAt = Date.now();
+    const render = () => {
+        const seconds = Math.floor((Date.now() - startedAt) / 1000);
+        const time = [
+            Math.floor(seconds / 3600),
+            Math.floor(seconds / 60) % 60,
+            seconds % 60
+        ].map(value => String(value).padStart(2, '0')).join(':');
+        timerElement.textContent = `Recording: ${time}`;
+    };
+    render();
+    timerInterval = setInterval(render, 250);
 }
 
 function stopTimer() {
@@ -82,18 +104,24 @@ function stopTimer() {
 
 // Button click handlers
 document.getElementById('facemesh-btn').addEventListener('click', () => {
-    window.location.href = 'https://lessontime.ai/recorderpro';
+    window.open('https://lessontime.ai/recorderpro', '_blank', 'noopener,noreferrer');
 });
 
-document.getElementById('soundrecord-btn').addEventListener('click', () => {
-    recordMode = 'audio';
-    startRecording();
+recordingButtons.forEach(({ mode, id }) => {
+    document.getElementById(id).addEventListener('click', () => startRecording(mode));
 });
 
-document.getElementById('record-btn').addEventListener('click', () => {
-    recordMode = 'screen';
-    startRecording();
-});
+function updateRecordingButtons() {
+    recordingButtons.forEach(({ mode, id, label }) => {
+        const button = document.getElementById(id);
+        const active = mode === recordMode;
+        button.disabled = preparing || saving || (recording && !active);
+        button.classList.toggle('recording', recording && active);
+        button.textContent = active && preparing ? 'Starting…'
+            : active && saving ? 'Saving…'
+            : active && recording ? 'Stop Recording' : label;
+    });
+}
 
 // Wire up listeners that depend on the DOM being ready.
 document.addEventListener('DOMContentLoaded', () => {
@@ -122,116 +150,192 @@ function pickVideoFormat() {
         ?? { mimeType: 'video/webm', fileExtension: 'webm' };
 }
 
-async function startRecording() {
+async function startRecording(mode = 'screen') {
+    if (preparing || saving) return;
+    if (recording) {
+        stopRecording();
+        return;
+    }
+
     let trialcount = checkNumberofTrials();
     if(trialcount>3 && hasSeenWelcome==null){
         alert('You have reached the maximum number of trials. Please upgrade to Pro to continue recording.');
         return;
     }
-    if (!recording) {
-        recording = true;
-        recordBtn.textContent = 'Stop Recording';
-        recordBtn.classList.add('recording');
-        startTimer();
-        downloadBtn.style.display = 'none';
+    recordMode = mode;
+    recording = true;
+    preparing = true;
+    updateRecordingButtons();
+    recordingError.textContent = '';
+    downloadBtn.style.display = 'none';
+    recordedChunks = [];
+    mediaRecorder = null;
 
-        // Clear any chunks left over from a previous recording that errored
-        // out before onstop could reset them.
-        recordedChunks = [];
-
-        try {
+    try {
+        // Keep the existing microphone-first flow for screen and audio modes.
+        // Webcam mode opens the screen picker directly from the button click.
+        if (mode !== 'webcam') {
             micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-            
-            let videoBitsPerSecond;
-            if (recordMode === 'screen') {
-                // 4K recording with optimized settings
-                screenStream = await navigator.mediaDevices.getDisplayMedia({
+        }
+
+        let videoBitsPerSecond;
+        if (mode !== 'audio') {
+            // 4K recording with optimized settings
+            screenStream = await navigator.mediaDevices.getDisplayMedia({
+                video: {
+                    width: { ideal: 3840, max: 3840 },
+                    height: { ideal: 2160, max: 2160 },
+                    frameRate: { ideal: 30, max: 30 }
+                },
+                audio: false
+            });
+
+            // Hint the encoder that this is sharp, text-heavy content. Without
+            // this, screen captures are treated as "motion" and the encoder
+            // smears/flickers fine edges (menu bars, the top of the screen).
+            const videoTrack = screenStream.getVideoTracks()[0];
+            videoTrack.contentHint = 'detail';
+            videoTrack.addEventListener('ended', stopRecording, { once: true });
+
+            // Size the bitrate to the actual capture resolution. A flat 2 Mbps
+            // starves a 4K stream and causes flicker; ~0.12 bits/pixel/frame
+            // keeps the encoder fed across resolutions.
+            const { width = 1920, height = 1080, frameRate = 30 } = videoTrack.getSettings();
+            videoBitsPerSecond = Math.min(Math.round(width * height * frameRate * 0.12), 40000000);
+
+            let outputTrack = videoTrack;
+            if (mode === 'webcam') {
+                webcamStream = await navigator.mediaDevices.getUserMedia({
                     video: {
-                        width: { ideal: 3840, max: 3840 },
-                        height: { ideal: 2160, max: 2160 },
+                        width: { ideal: 640 },
+                        height: { ideal: 480 },
                         frameRate: { ideal: 30, max: 30 }
                     },
                     audio: false
                 });
-
-                // Hint the encoder that this is sharp, text-heavy content. Without
-                // this, screen captures are treated as "motion" and the encoder
-                // smears/flickers fine edges (menu bars, the top of the screen).
-                const videoTrack = screenStream.getVideoTracks()[0];
-                videoTrack.contentHint = 'detail';
-
-                // Size the bitrate to the actual capture resolution. A flat 2 Mbps
-                // starves a 4K stream and causes flicker; ~0.12 bits/pixel/frame
-                // keeps the encoder fed across resolutions.
-                const { width = 1920, height = 1080, frameRate = 30 } = videoTrack.getSettings();
-                videoBitsPerSecond = Math.min(Math.round(width * height * frameRate * 0.12), 40000000);
-
-                combinedStream = new MediaStream([
-                    ...screenStream.getTracks(),
-                    ...micStream.getTracks()
-                ]);
-            } else {
-                combinedStream = new MediaStream([...micStream.getTracks()]);
+                if (!recording) return;
+                webcamStream.getVideoTracks()[0].addEventListener('ended', stopRecording, { once: true });
+                micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                if (!recording) return;
+                outputTrack = createWebcamOverlay(videoTrack, webcamStream.getVideoTracks()[0]);
+                webcamPreview.srcObject = webcamStream;
+                webcamPreview.hidden = false;
+                webcamPreview.play().catch(() => {});
             }
 
-            // Pick the best codec the browser can both RECORD and PLAY BACK.
-            // Note: Chrome can record "video/webm;codecs=h264" but cannot decode
-            // it, which produces files with audio but a black picture — so it is
-            // deliberately excluded here.
-            const { mimeType, fileExtension } = recordMode === 'screen'
-                ? pickVideoFormat()
-                : { mimeType: 'audio/webm', fileExtension: 'webm' };
-
-            const options = { mimeType };
-            if (videoBitsPerSecond) {
-                options.videoBitsPerSecond = videoBitsPerSecond;
-            }
-
-            mediaRecorder = new MediaRecorder(combinedStream, options);
-            
-            mediaRecorder.ondataavailable = (event) => {
-                if (event.data.size > 0) {
-                    recordedChunks.push(event.data);
-                }
-            };
-
-            mediaRecorder.onstop = async () => {
-                try {
-                    const blob = new Blob(recordedChunks, { type: mimeType });
-                    const thumbnail = recordMode === 'screen' ? await generateThumbnail(blob) : null;
-                    await saveRecording(blob, thumbnail, recordMode, fileExtension);
-                    recordedChunks = [];
-                } catch (error) {
-                    console.error('Error processing recording:', error);
-                } finally {
-                    stopMediaTracks();
-                }
-            };
-
-            mediaRecorder.start(1000);
-        } catch (err) {
-            console.error('Error accessing media devices:', err);
-            stopRecording();
+            combinedStream = new MediaStream([
+                outputTrack,
+                ...micStream.getTracks()
+            ]);
+        } else {
+            combinedStream = new MediaStream([...micStream.getTracks()]);
         }
-    } else {
+
+        if (!recording || combinedStream.getTracks().some(track => track.readyState === 'ended')) {
+            stopRecording();
+            return;
+        }
+
+        // Pick the best codec the browser can both RECORD and PLAY BACK.
+        // Note: Chrome can record "video/webm;codecs=h264" but cannot decode
+        // it, which produces files with audio but a black picture — so it is
+        // deliberately excluded here.
+        const { mimeType, fileExtension } = mode !== 'audio'
+            ? pickVideoFormat()
+            : { mimeType: 'audio/webm', fileExtension: 'webm' };
+
+        const options = { mimeType };
+        if (videoBitsPerSecond) {
+            options.videoBitsPerSecond = videoBitsPerSecond;
+        }
+
+        mediaRecorder = new MediaRecorder(combinedStream, options);
+
+        mediaRecorder.ondataavailable = (event) => {
+            if (event.data.size > 0) {
+                recordedChunks.push(event.data);
+            }
+        };
+
+        mediaRecorder.onstop = async () => {
+            recording = false;
+            saving = true;
+            stopTimer();
+            stopMediaTracks();
+            updateRecordingButtons();
+            try {
+                const blob = new Blob(recordedChunks, { type: mimeType });
+                // A missing thumbnail must not discard an otherwise valid recording.
+                const thumbnail = mode !== 'audio' ? await generateThumbnail(blob).catch(() => null) : null;
+                if (blob.size > 0) await saveRecording(blob, thumbnail, mode, fileExtension);
+                recordedChunks = [];
+            } catch (error) {
+                console.error('Error processing recording:', error);
+                recordingError.textContent = 'The recording could not be saved. Please try again.';
+            } finally {
+                saving = false;
+                updateRecordingButtons();
+            }
+        };
+
+        mediaRecorder.onerror = (event) => {
+            console.error('Recording error:', event.error);
+            stopRecording();
+            recordingError.textContent = 'Recording stopped because of an error. Any captured footage will be saved.';
+        };
+        mediaRecorder.start(1000);
+        startTimer();
+    } catch (err) {
+        console.error('Error accessing media devices:', err);
         stopRecording();
+        recordingError.textContent = mode === 'webcam'
+            ? 'Could not start webcam recording. Allow screen, camera and microphone access, and try again.'
+            : 'Could not start recording. Allow the requested access and try again.';
+    } finally {
+        preparing = false;
+        if (!recording) stopMediaTracks();
+        updateRecordingButtons();
     }
 }
 
 function stopRecording() {
     recording = false;
-    recordBtn.textContent = 'Screen Recording';
-    recordBtn.classList.remove('recording');
     stopTimer();
-    recordMode = 'screen'; // Reset to default mode
 
     if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+        saving = true;
         mediaRecorder.stop();
     }
+    stopMediaTracks();
+    updateRecordingButtons();
+}
+
+function createWebcamOverlay(screenTrack, cameraTrack) {
+    const screenFrames = new MediaStreamTrackProcessor({ track: screenTrack }).readable;
+    const cameraFrames = new MediaStreamTrackProcessor({ track: cameraTrack }).readable;
+    overlayTrack = new MediaStreamTrackGenerator({ kind: 'video' });
+    overlayTrack.contentHint = 'detail';
+    const output = overlayTrack.writable;
+    overlayWorker = new Worker('webcam-overlay-worker.js');
+    const onError = () => {
+        stopRecording();
+        recordingError.textContent = 'Webcam processing stopped. Please try recording again.';
+    };
+    overlayWorker.onerror = onError;
+    overlayWorker.onmessage = ({ data }) => data.error ? onError() : stopRecording();
+    overlayWorker.postMessage({ screenFrames, cameraFrames, output }, [screenFrames, cameraFrames, output]);
+    return overlayTrack;
 }
 
 function stopMediaTracks() {
-    const streams = [screenStream, micStream, combinedStream];
+    if (overlayWorker) overlayWorker.terminate();
+    overlayWorker = null;
+    if (overlayTrack) overlayTrack.stop();
+    overlayTrack = null;
+    webcamPreview.pause();
+    webcamPreview.srcObject = null;
+    webcamPreview.hidden = true;
+    const streams = [screenStream, micStream, webcamStream, combinedStream];
     streams.forEach(stream => {
         if (stream) {
             stream.getTracks().forEach(track => track.stop());
@@ -239,8 +343,11 @@ function stopMediaTracks() {
     });
     screenStream = null;
     micStream = null;
+    webcamStream = null;
     combinedStream = null;
 }
+
+window.addEventListener('pagehide', stopMediaTracks);
 
 // Thumbnail generation
 async function generateThumbnail(blob) {
@@ -308,6 +415,11 @@ function saveRecording(blob, thumbnail, type, fileExtension) {
         }
         loadRecordings();
     };
+    return new Promise((resolve, reject) => {
+        transaction.oncomplete = resolve;
+        transaction.onerror = () => reject(transaction.error);
+        transaction.onabort = () => reject(transaction.error);
+    });
 }
 
 async function loadRecordings() {
@@ -478,4 +590,3 @@ function deleteAllRecordings() {
         };
     });
 }
-
