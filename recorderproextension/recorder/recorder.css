@@ -3,10 +3,22 @@ body {
     background-color: #f4f4f9;
     color: #333;
     margin: 0;
-    padding: 20px;
+    padding: 20px 20px 64px;
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
     min-height: 100vh;
+}
+footer {
+    position: fixed;
+    left: 20px;
+    bottom: 16px;
+    z-index: 10;
+    max-width: calc(100% - 40px);
+    padding: 4px 0;
+    background-color: #f4f4f9;
+    font-size: 14px;
+    line-height: 1.5;
 }
 .container {
     text-align: center;
@@ -63,7 +75,7 @@ h1 {
 }
 .recordings-section {
     margin-top: 40px;
-    max-width: 500px;
+    max-width: 800px;
     margin-left: auto;
     margin-right: auto;
 }
@@ -77,6 +89,8 @@ h1 {
 }
 .recording-item {
     display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
     align-items: center;
     background-color: white;
     padding: 10px;
@@ -89,22 +103,28 @@ h1 {
     height: 90px;
     object-fit: cover;
     border-radius: 5px;
-    margin-right: 15px;
+    flex-shrink: 0;
 }
 .recording-info {
-    flex-grow: 1;
+    flex: 1 180px;
+    min-width: 0;
 }
 .recording-info p {
     margin: 5px 0;
     font-size: 14px;
     color: #555;
 }
+.recording-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+}
 .recording-actions a {
     text-decoration: none;
     color: #007bff;
     font-size: 14px;
     cursor: pointer;
-    margin-right: 10px;
+    white-space: nowrap;
 }
 .recording-actions a.delete-link {
     color: #dc3545;
@@ -182,26 +202,157 @@ h1 {
     margin: 15px 0;
 }
 
-#firstmodal a {
-    display: inline-block;
-    padding: 12px 24px;
-    background-color: #007bff;
-    color: white;
-    text-decoration: none;
-    border-radius: 8px;
-    margin-right: 15px;
-    transition: background-color 0.3s, transform 0.2s;
+.welcome-actions {
+    display: grid;
+    gap: 12px;
+    max-width: 440px;
+    margin: 24px auto 20px;
 }
 
+.welcome-actions-secondary {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
 
-#firstmodal button {
-    padding: 12px 24px;
-    background-color: #6c757d;
-    color: white;
-    border: none;
-    border-radius: 8px;
+.welcome-snooze-tip {
+    margin: -8px 0 0;
+    color: #526078;
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+#firstmodal .welcome-action {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    min-width: 0;
+    min-height: 48px;
+    padding: 12px 18px;
+    border: 1px solid transparent;
+    border-radius: 12px;
+    font: 600 14px/1.4 Arial, sans-serif;
+    text-decoration: none;
     cursor: pointer;
-    transition: background-color 0.3s, transform 0.2s;
+    transition: background-color 160ms ease, border-color 160ms ease,
+        box-shadow 160ms ease, transform 160ms ease;
+}
+
+#firstmodal .welcome-action--primary {
+    justify-content: space-between;
+    padding: 18px 20px;
+    color: #fff;
+    background-color: #2454cc;
+    border-color: #204bbc;
+    box-shadow: 0 4px 10px rgba(36, 84, 204, 0.16);
+    text-align: left;
+}
+
+.welcome-action-copy {
+    display: grid;
+    gap: 4px;
+}
+
+.welcome-action-title {
+    font-size: 16px;
+}
+
+.welcome-action-detail {
+    color: #e1eaff;
+    font-size: 13px;
+    font-weight: 400;
+}
+
+.welcome-action-price {
+    flex-shrink: 0;
+    padding: 7px 12px;
+    border: 1px solid rgba(255, 255, 255, 0.3);
+    border-radius: 9px;
+    background-color: rgba(255, 255, 255, 0.12);
+    font-size: 22px;
+    line-height: 1.2;
+}
+
+#firstmodal .welcome-action--secondary {
+    color: #344158;
+    background-color: #fff;
+    border-color: #cbd2df;
+    box-shadow: 0 1px 2px rgba(25, 40, 70, 0.04);
+}
+
+#firstmodal .welcome-action--quiet {
+    justify-self: center;
+    color: #526078;
+    background-color: transparent;
+}
+
+@media (hover: hover) {
+    #firstmodal .welcome-action--primary:hover {
+        background-color: #1e46ad;
+        box-shadow: 0 6px 14px rgba(36, 84, 204, 0.22);
+        transform: translateY(-1px);
+    }
+
+    #firstmodal .welcome-action--secondary:hover {
+        background-color: #f0f4fc;
+        border-color: #8599be;
+    }
+
+    #firstmodal .welcome-action--quiet:hover {
+        color: #243b64;
+        background-color: #e8edf5;
+    }
+}
+
+#firstmodal .welcome-action:focus-visible {
+    outline: 3px solid #2454cc;
+    outline-offset: 4px;
+}
+
+#firstmodal .welcome-action:active {
+    transform: translateY(1px);
+    box-shadow: none;
+}
+
+@media (max-width: 480px) {
+    .recorder-container {
+        padding: 0;
+        width: 100%;
+    }
+
+    .recorder-controls {
+        min-width: 0;
+        margin-right: 0;
+    }
+
+    .container {
+        padding: 16px;
+    }
+
+    #firstmodal {
+        padding: 20px 16px;
+    }
+
+    .welcome-actions-secondary {
+        grid-template-columns: 1fr;
+    }
+
+    #firstmodal .welcome-action--primary {
+        padding: 16px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #firstmodal {
+        animation: none;
+    }
+
+    #firstmodal .welcome-action {
+        transition: none;
+        transform: none;
+    }
 }
 
 #delete-all-btn {
@@ -237,4 +388,8 @@ h1 {
 
 .pro-offer {
     color: #333;
+}
+
+#firstmodal [hidden] {
+    display: none;
 }

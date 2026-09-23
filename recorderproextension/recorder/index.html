@@ -28,11 +28,21 @@
                         <p class="pro-offer">Activate Pro for unlimited recording time and all premium features</p>
                     </div>
                     
-                    <a id="spay" href="https://buy.stripe.com/fZe8wR3ahc72fwQ3ci"> Pay Once <br> Use Unlimited Times: $5 </a>
-                    <br>
-                    <br>
-                    <a href="https://chromewebstore.google.com/detail/recorder/ghdjpebhfgblckpkcfnegpalknklahkl?authuser=3&hl=tr">Go to free version >></a>                    
-                    <a href="https://neyse.lessontime.ai/">More Apps >></a>
+                    <div class="welcome-actions">
+                        <a id="spay" class="welcome-action welcome-action--primary" href="https://buy.stripe.com/fZe8wR3ahc72fwQ3ci">
+                            <span class="welcome-action-copy">
+                                <span class="welcome-action-title">Pay once. Record unlimited.</span>
+                                <span class="welcome-action-detail">One-time payment</span>
+                            </span>
+                            <span class="welcome-action-price">$5</span>
+                        </a>
+                        <div class="welcome-actions-secondary">
+                            <a class="welcome-action welcome-action--secondary" href="https://chromewebstore.google.com/detail/recorder/ghdjpebhfgblckpkcfnegpalknklahkl?hl=en">Use free version</a>
+                            <a class="welcome-action welcome-action--secondary" href="https://lessontime.ai/">More apps <span aria-hidden="true">↗</span></a>
+                        </div>
+                        <button id="pay-later-btn" class="welcome-action welcome-action--quiet" type="button" aria-describedby="pay-later-tip">I'll pay later <span aria-hidden="true">→</span></button>
+                        <p id="pay-later-tip" class="welcome-snooze-tip">Remind me after 3 recordings</p>
+                    </div>
                     <p class="start-tip">To begin recording, please select "Entire Screen" to capture all applications</p>
 
                 </div>
@@ -40,7 +50,6 @@
                 <button id="record-btn" class="actionbutton">Screen Recording</button>
                 <button id="soundrecord-btn" class="actionbutton">Sound Recording</button>
                 <button id="webcamrecord-btn" class="actionbutton" aria-describedby="webcam-tip">Screen + Webcam Recording</button>
-                <p id="webcam-tip" class="subtitle">Add your webcam to the bottom-right corner of the saved video.</p>
                 <button id="facemesh-btn" class="actionbutton" style="background-color: blue;">Recording with Face Mesh</button>
                 <p class="timer" id="timer"></p>
                 <p id="recording-status" role="status"></p>

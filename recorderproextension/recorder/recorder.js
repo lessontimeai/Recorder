@@ -33,33 +33,64 @@ request.onerror = (event) => {
     console.error('IndexedDB error:', event.target.errorCode);
 };
 
-// Check if user has seen welcome modal
-let hasSeenWelcome = localStorage.getItem('hasSeenWelcome');
+// Access is granted by clicking payment or explicitly snoozing for three starts.
+// The payment click is an acknowledgement, not a verified checkout result.
+const paymentClickKey = 'paymentButtonClicked';
+const snoozeRemainingKey = 'snoozedRecordingsRemaining';
+const snoozeCountKey = 'payLaterUses';
+const maxSnoozes = 10;
 const firstModal = document.getElementById('firstmodal');
 
-if (hasSeenWelcome!='true') {
-    firstModal.style.display = 'block';
-    
-
-    document.querySelector('#spay').addEventListener('click', () => {
-        firstModal.style.display = 'none';
-        localStorage.setItem('hasSeenWelcome', 'true');
-    });
-
-} else {
-    firstModal.style.display = 'none';
+function snoozedRecordingsRemaining() {
+    const remaining = Number(localStorage.getItem(snoozeRemainingKey));
+    return Number.isInteger(remaining) && remaining >= 0 && remaining <= 3 ? remaining : 0;
 }
 
-function checkNumberofTrials(){
-    let trialcount = localStorage.getItem('trialcount');
-    if(trialcount==null){
-        localStorage.setItem('trialcount', '1');
-    }else{
-        localStorage.setItem('trialcount', parseInt(trialcount)+1);
+function hasRecordingAccess() {
+    return localStorage.getItem(paymentClickKey) === 'true' || snoozedRecordingsRemaining() > 0;
+}
+
+function snoozesUsed() {
+    const used = Number(localStorage.getItem(snoozeCountKey));
+    return Number.isInteger(used) && used > 0 ? used : 0;
+}
+
+function updatePaymentPrompt() {
+    firstModal.style.display = hasRecordingAccess() || recording || preparing || saving ? 'none' : 'block';
+    const snoozesLeft = snoozesUsed() < maxSnoozes;
+    document.getElementById('pay-later-btn').hidden = !snoozesLeft;
+    document.getElementById('pay-later-tip').hidden = !snoozesLeft;
+}
+
+function requireRecordingAccess() {
+    if (hasRecordingAccess()) return true;
+    updatePaymentPrompt();
+    document.getElementById('spay').focus();
+    return false;
+}
+
+function consumeSnoozedRecording() {
+    if (localStorage.getItem(paymentClickKey) !== 'true') {
+        localStorage.setItem(snoozeRemainingKey, String(Math.max(0, snoozedRecordingsRemaining() - 1)));
     }
-    return trialcount;
 }
 
+document.getElementById('pay-later-btn').addEventListener('click', () => {
+    if (snoozesUsed() >= maxSnoozes) return;
+    localStorage.setItem(snoozeCountKey, String(snoozesUsed() + 1));
+    localStorage.setItem(snoozeRemainingKey, '3');
+    updatePaymentPrompt();
+    document.getElementById('record-btn').focus();
+});
+
+document.getElementById('spay').addEventListener('click', () => {
+    localStorage.setItem(paymentClickKey, 'true');
+    localStorage.removeItem(snoozeRemainingKey);
+    updatePaymentPrompt();
+});
+
+window.addEventListener('storage', updatePaymentPrompt);
+updatePaymentPrompt();
 
 request.onupgradeneeded = (event) => {
     db = event.target.result;
@@ -105,7 +136,11 @@ function stopTimer() {
 
 // Button click handlers
 document.getElementById('facemesh-btn').addEventListener('click', () => {
+    if (preparing || saving || recording || !requireRecordingAccess()) return;
     window.open('https://lessontime.ai/recorderpro', '_blank', 'noopener,noreferrer');
+    // This recorder runs on another site, so count the launch as its use.
+    consumeSnoozedRecording();
+    updatePaymentPrompt();
 });
 
 recordingButtons.forEach(({ mode, id }) => {
@@ -122,6 +157,8 @@ function updateRecordingButtons() {
             : active && saving ? 'Saving…'
             : active && recording ? 'Stop Recording' : label;
     });
+    document.getElementById('facemesh-btn').disabled = preparing || saving || recording;
+    updatePaymentPrompt();
 }
 
 // Wire up listeners that depend on the DOM being ready.
@@ -138,18 +175,23 @@ document.addEventListener('DOMContentLoaded', () => {
 
 // Recording functions
 
-// The LGPL converter copies H.264 video; it does not contain a video encoder.
+// Prefer native MP4, with the original WebM fallback when MP4 is unavailable.
 function supportedRecordingTypes(mode) {
     return (mode === 'audio' ? ['audio/webm'] : [
         'video/mp4;codecs="avc1,mp4a.40.2"',
-        'video/mp4;codecs="avc1,opus"'
+        'video/mp4;codecs="avc1,opus"',
+        'video/mp4;codecs=avc1',
+        'video/mp4',
+        'video/webm;codecs=vp9',
+        'video/webm;codecs=vp8',
+        'video/webm'
     ]).filter(type => MediaRecorder.isTypeSupported(type));
 }
 
 function recordingEncoderError(mode, cause) {
     const error = new Error(mode === 'audio'
         ? 'Chrome could not start the audio encoder.'
-        : 'Chrome could not start H.264 recording. MP4 video recording requires H.264 support. Try updating Chrome or choosing a smaller capture area.');
+        : 'Chrome could not start the video encoder. Try updating Chrome or choosing a smaller capture area.');
     error.encoderUnavailable = true;
     error.cause = cause;
     return error;
@@ -184,11 +226,7 @@ async function startRecording(mode = 'screen') {
         return;
     }
 
-    let trialcount = checkNumberofTrials();
-    if(trialcount>3 && hasSeenWelcome==null){
-        alert('You have reached the maximum number of trials. Please upgrade to Pro to continue recording.');
-        return;
-    }
+    if (!requireRecordingAccess()) return;
     recordMode = mode;
     recording = true;
     preparing = true;
@@ -283,19 +321,11 @@ async function startRecording(mode = 'screen') {
                 const blob = new Blob(recordedChunks, { type: actualType });
                 recordedChunks = [];
                 if (!blob.size) throw new Error('The recorder produced no data');
-                if (mode === 'audio') {
-                    await saveRecording(blob, null, mode, 'webm');
-                } else {
-                    // Persist the source before conversion so a failure or closed tab is recoverable.
-                    const id = await saveRecording(blob, null, mode,
-                        actualType.startsWith('video/mp4') ? 'mp4' : 'webm', { pendingMp4: true });
-                    await finishMp4Recording({ id, blob, type: mode });
-                }
+                const thumbnail = mode !== 'audio' ? await generateThumbnail(blob).catch(() => null) : null;
+                await saveRecording(blob, thumbnail, mode, actualType.startsWith('video/mp4') ? 'mp4' : 'webm');
             } catch (error) {
                 console.error('Error processing recording:', error);
-                recordingError.textContent = error.sourceSaved
-                    ? 'MP4 conversion could not finish. Your original recording is saved below. Choose Finish MP4 to retry, or Download original to recover it.'
-                    : 'The recording could not be saved. Please try again.';
+                recordingError.textContent = 'The recording could not be saved. Please try again.';
             } finally {
                 saving = false;
                 recordingStatus.textContent = '';
@@ -308,7 +338,13 @@ async function startRecording(mode = 'screen') {
             stopRecording();
             recordingError.textContent = 'Recording stopped because of an error. Any captured footage will be saved.';
         };
+        // Recheck after permission prompts in case another tab used the allowance.
+        if (!hasRecordingAccess()) {
+            stopRecording();
+            return;
+        }
         mediaRecorder = startMediaRecorder(combinedStream, mode, videoBitsPerSecond, handlers);
+        consumeSnoozedRecording();
         startTimer();
     } catch (err) {
         console.error('Error starting recording:', err);
@@ -383,7 +419,7 @@ async function finishMp4Recording(record) {
             recordingStatus.textContent = `Preparing MP4… ${percent}%. Keep this tab open until saving finishes.`;
         });
         const thumbnail = await generateThumbnail(blob).catch(() => null);
-        await saveRecording(blob, thumbnail, record.type, 'mp4', { id: record.id });
+        await saveRecording(blob, thumbnail, record.type, 'mp4', { id: record.id, optimizedMp4: true });
     } catch (error) {
         error.sourceSaved = true;
         throw error;
@@ -471,7 +507,8 @@ function saveRecording(blob, thumbnail, type, fileExtension, metadata = {}) {
         timestamp: recordingId,
         type: type,
         fileExtension: fileExtension || 'webm',
-        pendingMp4: metadata.pendingMp4 === true
+        pendingMp4: metadata.pendingMp4 === true,
+        optimizedMp4: metadata.optimizedMp4 === true
     };
 
     recordingsStore.put(recording).onsuccess = () => {
@@ -591,6 +628,17 @@ function appendRecordingItem(recordingId, recording, thumbnailUrl) {
         actionsDiv.append(retryLink, downloadLink, deleteLink);
     } else {
         actionsDiv.append(playLink, downloadLink, deleteLink);
+        if (recording.type !== 'audio' && recording.fileExtension === 'mp4' && !recording.optimizedMp4) {
+            const convertLink = document.createElement('a');
+            convertLink.textContent = 'Format';
+            convertLink.href = '#';
+            convertLink.title = 'Convert for better player compatibility and seeking. This may take a while.';
+            convertLink.onclick = (event) => {
+                event.preventDefault();
+                retryMp4Recording(recording);
+            };
+            actionsDiv.append(convertLink);
+        }
     }
     listItem.appendChild(actionsDiv);
     document.getElementById('recordings-list').appendChild(listItem);

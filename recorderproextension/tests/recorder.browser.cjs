@@ -41,7 +41,15 @@ async function openRecorder(options = {}) {
         page.on('pageerror', error => console.log(error.message));
     }
     await page.addInitScript((options) => {
-        localStorage.setItem('hasSeenWelcome', 'true');
+        if (!sessionStorage.getItem('testAccessInitialized')) {
+            // Old welcome dismissal must not unlock recording in the new flow.
+            localStorage.setItem('hasSeenWelcome', 'true');
+            localStorage.removeItem('snoozedRecordingsRemaining');
+            localStorage.removeItem('payLaterUses');
+            localStorage.removeItem('paymentButtonClicked');
+            if (options.access !== 'locked') localStorage.setItem('paymentButtonClicked', 'true');
+            sessionStorage.setItem('testAccessInitialized', 'true');
+        }
         window.testMedia = { calls: [], tracks: [], options };
         const realUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
         navigator.mediaDevices.getUserMedia = async (constraints) => {
@@ -100,7 +108,7 @@ async function openRecorder(options = {}) {
         }
     }, options);
     await page.goto(`${extensionUrl}/recorder/index.html`);
-    await page.waitForFunction(() => typeof db !== 'undefined' && db);
+    await page.waitForFunction(() => typeof db !== 'undefined' && db && request.readyState === 'done');
     await page.evaluate(async () => {
         await deleteAllRecordings();
         await loadRecordings();
@@ -139,11 +147,10 @@ async function savedRecording(page) {
         const record = records[0];
         window.testSavedBlob = record.blob;
         return { id: record.id, type: record.type, extension: record.fileExtension, size: record.blob.size, mime: record.blob.type,
-            pendingMp4: record.pendingMp4 };
+            pendingMp4: record.pendingMp4, optimizedMp4: record.optimizedMp4 };
     });
-    if (record.type !== 'audio' && !record.pendingMp4) {
-        assert.equal(record.extension, 'mp4');
-        assert.equal(record.mime, 'video/mp4');
+    if (record.type !== 'audio' && !record.pendingMp4 && record.extension === 'mp4') {
+        assert.match(record.mime, /^video\/mp4/);
         const bytes = Buffer.from(await page.evaluate(async () => [...new Uint8Array(await testSavedBlob.arrayBuffer())]));
         const filename = path.join(profile, 'inspect.mp4');
         await writeFile(filename, bytes);
@@ -155,21 +162,25 @@ async function savedRecording(page) {
         assert.equal(video.codec_name, 'h264');
         assert.equal(video.codec_tag_string, 'avc1');
         assert.equal(video.pix_fmt, 'yuv420p');
-        assert.equal(audio.codec_name, 'aac');
+        assert.ok(['aac', 'opus'].includes(audio.codec_name));
         assert.ok(Number(metadata.format.duration) > 0);
-        // A finalized MP4 has its index before media data and no movie fragments.
-        const boxes = [];
-        for (let offset = 0; offset < bytes.length;) {
-            let size = bytes.readUInt32BE(offset);
-            boxes.push(bytes.toString('ascii', offset + 4, offset + 8));
-            if (size === 1) size = Number(bytes.readBigUInt64BE(offset + 8));
-            if (size === 0) break;
-            assert.ok(size >= 8);
-            offset += size;
+        if (record.optimizedMp4) {
+            assert.equal(record.mime, 'video/mp4');
+            assert.equal(audio.codec_name, 'aac');
+            // A finalized MP4 has its index before media data and no movie fragments.
+            const boxes = [];
+            for (let offset = 0; offset < bytes.length;) {
+                let size = bytes.readUInt32BE(offset);
+                boxes.push(bytes.toString('ascii', offset + 4, offset + 8));
+                if (size === 1) size = Number(bytes.readBigUInt64BE(offset + 8));
+                if (size === 0) break;
+                assert.ok(size >= 8);
+                offset += size;
+            }
+            assert.ok(boxes.includes('ftyp') && boxes.includes('moov') && boxes.includes('mdat'));
+            assert.ok(boxes.indexOf('moov') < boxes.indexOf('mdat'));
+            assert.ok(!boxes.includes('moof'));
         }
-        assert.ok(boxes.includes('ftyp') && boxes.includes('moov') && boxes.includes('mdat'));
-        assert.ok(boxes.indexOf('moov') < boxes.indexOf('mdat'));
-        assert.ok(!boxes.includes('moof'));
     }
     return record;
 }
@@ -212,6 +223,83 @@ async function inspectAudio(page) {
         }
     });
 }
+
+test('recording requires an explicit payment click or snooze, including legacy users', async () => {
+    const page = await openRecorder({ access: 'locked' });
+    await page.evaluate(() => { window.open = () => { throw new Error('External recorder must stay locked'); }; });
+    for (const id of ['record-btn', 'soundrecord-btn', 'webcamrecord-btn', 'facemesh-btn']) {
+        await page.locator(`#${id}`).click();
+        assert.equal(await page.locator('#firstmodal').isVisible(), true);
+        assert.equal(await page.locator(':focus').getAttribute('id'), 'spay');
+        assert.deepEqual(await page.evaluate(() => testMedia.calls), []);
+        assert.equal(await page.evaluate(() => recording), false);
+    }
+    assert.equal(await page.evaluate(() => localStorage.getItem('snoozedRecordingsRemaining')), null);
+    await page.reload();
+    assert.equal(await page.locator('#firstmodal').isVisible(), true);
+    // Prevent checkout navigation while exercising the real payment click handler.
+    await page.locator('#spay').evaluate(el => el.addEventListener('click', event => event.preventDefault()));
+    await page.locator('#spay').click();
+    assert.equal(await page.evaluate(() => localStorage.getItem('paymentButtonClicked')), 'true');
+    await page.reload();
+    assert.equal(await page.locator('#firstmodal').isVisible(), false);
+    await start(page, '#soundrecord-btn');
+    await delay(1100);
+    await stop(page, '#soundrecord-btn');
+    assert.equal(await page.evaluate(() => localStorage.getItem('snoozedRecordingsRemaining')), null);
+    await page.close();
+});
+
+test('each snooze grants exactly three starts, persists across reloads, and allows stopping the last one', async () => {
+    const page = await openRecorder({ access: 'locked' });
+    await page.locator('#pay-later-btn').click();
+    for (let remaining = 2; remaining >= 0; remaining--) {
+        await start(page, '#soundrecord-btn');
+        assert.equal(await page.evaluate(() => localStorage.getItem('snoozedRecordingsRemaining')), String(remaining));
+        assert.equal(await page.locator('#firstmodal').isVisible(), false);
+        await delay(1100);
+        await stop(page, '#soundrecord-btn');
+        assert.equal(await page.locator('#firstmodal').isVisible(), remaining === 0);
+        await page.evaluate(async () => { await deleteAllRecordings(); await loadRecordings(); });
+        await page.reload();
+        await page.waitForFunction(() => typeof db !== 'undefined' && db);
+        assert.equal(await page.evaluate(() => localStorage.getItem('snoozedRecordingsRemaining')), String(remaining));
+    }
+    await page.locator('#soundrecord-btn').click();
+    assert.deepEqual(await page.evaluate(() => testMedia.calls), []);
+    assert.equal(await page.locator('#firstmodal').isVisible(), true);
+    await page.locator('#pay-later-btn').click();
+    await start(page, '#soundrecord-btn');
+    assert.equal(await page.evaluate(() => localStorage.getItem('snoozedRecordingsRemaining')), '2');
+    await delay(1100);
+    await stop(page, '#soundrecord-btn');
+    await page.close();
+});
+
+test('pay later is offered at most ten times', async () => {
+    const page = await openRecorder({ access: 'locked' });
+    for (let i = 0; i < 10; i++) {
+        assert.equal(await page.locator('#pay-later-btn').isVisible(), true);
+        await page.locator('#pay-later-btn').click();
+        await page.evaluate(() => localStorage.setItem('snoozedRecordingsRemaining', '0'));
+        await page.reload();
+    }
+    assert.equal(await page.locator('#firstmodal').isVisible(), true);
+    assert.equal(await page.locator('#pay-later-btn').isVisible(), false);
+    assert.equal(await page.locator('#pay-later-tip').isVisible(), false);
+    assert.equal(await page.evaluate(() => localStorage.getItem('payLaterUses')), '10');
+    await page.close();
+});
+
+test('external Face Mesh launches share the three-use snooze', async () => {
+    const page = await openRecorder({ access: 'locked' });
+    await page.evaluate(() => { window.testLaunches = 0; window.open = () => { testLaunches++; }; });
+    await page.locator('#pay-later-btn').click();
+    for (let i = 0; i < 4; i++) await page.locator('#facemesh-btn').click();
+    assert.equal(await page.evaluate(() => testLaunches), 3);
+    assert.equal(await page.locator('#firstmodal').isVisible(), true);
+    await page.close();
+});
 
 test('4K webcam video includes microphone, a square overlay, playback and download', async () => {
     const page = await openRecorder();
@@ -307,6 +395,7 @@ test('audio-only recording requests only microphone and saves playable audio', a
     await stop(page, '#soundrecord-btn');
     const record = await savedRecording(page);
     assert.equal(record.type, 'audio');
+    assert.equal(await page.getByText('Improve MP4', { exact: true }).count(), 0);
     assert.ok(record.mime.startsWith('audio/webm'));
     assert.ok(record.size > 1000);
     const decoded = await inspectAudio(page);
@@ -317,14 +406,17 @@ test('audio-only recording requests only microphone and saves playable audio', a
 
 for (const deny of ['screen', 'camera', 'microphone']) {
     test(`webcam ${deny} cancellation releases devices and allows retry`, async () => {
-        const page = await openRecorder({ deny });
+        const page = await openRecorder({ deny, access: 'locked' });
+        await page.locator('#pay-later-btn').click();
         await page.locator('#webcamrecord-btn').click();
         await page.waitForFunction(() => !preparing && !recording);
         assert.ok(await page.locator('#recording-error').textContent());
         await assertReleased(page);
         assert.equal(await page.locator('.recording-item').count(), 0);
+        assert.equal(await page.evaluate(() => localStorage.getItem('snoozedRecordingsRemaining')), '3');
         await page.evaluate(() => { testMedia.options.deny = null; });
         await start(page, '#webcamrecord-btn');
+        assert.equal(await page.evaluate(() => localStorage.getItem('snoozedRecordingsRemaining')), '2');
         await delay(1000);
         await stop(page, '#webcamrecord-btn');
         await page.close();
@@ -364,7 +456,7 @@ test('stopping sharing during webcam permission setup releases late-arriving tra
     await page.close();
 });
 
-test('H.264 capture exports a seekable H.264/AAC MP4 offline', async () => {
+test('native MP4 saves directly and optional conversion produces a seekable H.264/AAC MP4 offline', async () => {
     const page = await openRecorder({ width: 640, height: 480 });
     await context.setOffline(true);
     try {
@@ -372,7 +464,16 @@ test('H.264 capture exports a seekable H.264/AAC MP4 offline', async () => {
         assert.ok(await page.evaluate(() => mediaRecorder.mimeType.includes('avc1')));
         await delay(1600);
         await stop(page, '#record-btn');
-        await savedRecording(page);
+        const original = await savedRecording(page);
+        assert.equal(original.extension, 'mp4');
+        assert.equal(original.pendingMp4, false);
+        assert.equal(original.optimizedMp4, false);
+        await page.reload();
+        await page.getByText('Improve MP4', { exact: true }).click();
+        await page.waitForFunction(() => !saving && !document.querySelector('.recording-actions').textContent.includes('Improve MP4'));
+        const improved = await savedRecording(page);
+        assert.equal(improved.id, original.id);
+        assert.equal(improved.optimizedMp4, true);
         const video = await inspectVideo(page);
         assert.equal(video.width, 640);
         assert.equal(video.height, 480);
@@ -393,7 +494,7 @@ test('H.264 capture exports a seekable H.264/AAC MP4 offline', async () => {
         await page.evaluate(async () => {
             const blob = await convertToMp4(testSavedBlob);
             await deleteAllRecordings();
-            await saveRecording(blob, null, 'screen', 'mp4');
+            await saveRecording(blob, null, 'screen', 'mp4', { optimizedMp4: true });
         });
         await savedRecording(page);
     } finally {
@@ -403,14 +504,18 @@ test('H.264 capture exports a seekable H.264/AAC MP4 offline', async () => {
 });
 
 for (const unavailable of ['webmOnly', 'failMp4Start']) {
-    test(`H.264 ${unavailable} reports the limitation and releases devices`, async () => {
-        const page = await openRecorder({ width: 640, height: 480, [unavailable]: true });
-        await page.locator('#record-btn').click();
-        await page.waitForFunction(() => !preparing && !recording);
-        assert.match(await page.locator('#recording-error').textContent(), /H.264/);
-        await assertReleased(page);
-        assert.equal(await page.locator('.recording-item').count(), 0);
-        if (unavailable === 'webmOnly') assert.deepEqual(await page.evaluate(() => testMedia.calls), []);
+    test(`H.264 ${unavailable} falls back to native WebM`, async () => {
+        const page = await openRecorder({ width: 640, height: 480, [unavailable]: true, access: 'locked' });
+        await page.locator('#pay-later-btn').click();
+        await start(page, '#record-btn');
+        assert.equal(await page.evaluate(() => localStorage.getItem('snoozedRecordingsRemaining')), '2');
+        await delay(1200);
+        await stop(page, '#record-btn');
+        const record = await savedRecording(page);
+        assert.equal(record.extension, 'webm');
+        assert.match(record.mime, /^video\/webm/);
+        assert.equal(await page.getByText('Improve MP4', { exact: true }).count(), 0);
+        assert.ok(isScreenColor((await inspectVideo(page)).screen));
         await page.close();
     });
 }
@@ -425,23 +530,27 @@ for (const failure of ['rejection', 'interrupted']) {
         }, failure);
         await start(page, '#record-btn');
         await delay(1200);
-        await page.locator('#record-btn').click();
-        await page.getByText('Finish MP4', { exact: true }).waitFor();
+        await stop(page, '#record-btn');
+        // Neither a broken nor a stalled converter can delay the default save.
+        const original = await savedRecording(page);
+        await page.getByText('Improve MP4', { exact: true }).click();
         if (failure === 'rejection') {
             await page.waitForFunction(() => !saving);
-            assert.match(await page.locator('#recording-error').textContent(), /original recording is saved/);
+            assert.match(await page.locator('#recording-error').textContent(), /original recording is still saved/);
         }
         const source = await savedRecording(page);
-        assert.equal(source.pendingMp4, true);
+        assert.equal(source.pendingMp4, false);
+        assert.equal(source.size, original.size);
         assert.equal(source.extension, 'mp4');
         assert.match(source.mime, /avc1/);
         assert.ok(source.size > 1000);
         await page.reload();
-        await page.getByText('Finish MP4', { exact: true }).click();
-        await page.waitForFunction(() => !saving && !document.querySelector('.recording-info').textContent.includes('pending'));
+        await page.getByText('Improve MP4', { exact: true }).click();
+        await page.waitForFunction(() => !saving && !document.querySelector('.recording-actions').textContent.includes('Improve MP4'));
         const finished = await savedRecording(page);
         assert.equal(finished.id, source.id);
         assert.equal(finished.pendingMp4, false);
+        assert.equal(finished.optimizedMp4, true);
         assert.equal(await page.locator('.recording-item').count(), 1);
         assert.equal(await page.locator('#recording-error').textContent(), '');
         await page.close();
