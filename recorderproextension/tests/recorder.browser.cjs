@@ -276,10 +276,11 @@ test('each snooze grants exactly three starts, persists across reloads, and allo
     await page.close();
 });
 
-test('pay later is offered at most ten times', async () => {
+test('pay later is offered at most ten times, then already purchased unlocks', async () => {
     const page = await openRecorder({ access: 'locked' });
     for (let i = 0; i < 10; i++) {
         assert.equal(await page.locator('#pay-later-btn').isVisible(), true);
+        assert.equal(await page.locator('#restore-btn').isVisible(), false);
         await page.locator('#pay-later-btn').click();
         await page.evaluate(() => localStorage.setItem('snoozedRecordingsRemaining', '0'));
         await page.reload();
@@ -288,6 +289,9 @@ test('pay later is offered at most ten times', async () => {
     assert.equal(await page.locator('#pay-later-btn').isVisible(), false);
     assert.equal(await page.locator('#pay-later-tip').isVisible(), false);
     assert.equal(await page.evaluate(() => localStorage.getItem('payLaterUses')), '10');
+    await page.locator('#restore-btn').click();
+    assert.equal(await page.evaluate(() => localStorage.getItem('paymentButtonClicked')), 'true');
+    assert.equal(await page.locator('#firstmodal').isVisible(), false);
     await page.close();
 });
 

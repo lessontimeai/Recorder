@@ -60,6 +60,8 @@ function updatePaymentPrompt() {
     const snoozesLeft = snoozesUsed() < maxSnoozes;
     document.getElementById('pay-later-btn').hidden = !snoozesLeft;
     document.getElementById('pay-later-tip').hidden = !snoozesLeft;
+    // Buyers on a new browser can use pay-later first; offer the unlock once that runs out.
+    document.getElementById('restore-btn').hidden = snoozesLeft;
 }
 
 function requireRecordingAccess() {
@@ -83,11 +85,14 @@ document.getElementById('pay-later-btn').addEventListener('click', () => {
     document.getElementById('record-btn').focus();
 });
 
-document.getElementById('spay').addEventListener('click', () => {
+function unlockPro() {
     localStorage.setItem(paymentClickKey, 'true');
     localStorage.removeItem(snoozeRemainingKey);
     updatePaymentPrompt();
-});
+}
+
+document.getElementById('spay').addEventListener('click', unlockPro);
+document.getElementById('restore-btn').addEventListener('click', unlockPro);
 
 window.addEventListener('storage', updatePaymentPrompt);
 updatePaymentPrompt();
