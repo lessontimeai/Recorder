@@ -5,13 +5,32 @@ let saving = false;
 let mediaRecorder;
 let recordedChunks = [];
 let timerElement = document.getElementById('timer');
-let downloadBtn = document.getElementById('download-btn');
 let timerInterval;
 const recordingButtons = [
-    { mode: 'screen', id: 'record-btn', label: 'Screen Recording' },
-    { mode: 'audio', id: 'soundrecord-btn', label: 'Sound Recording' },
-    { mode: 'webcam', id: 'webcamrecord-btn', label: 'Screen + Webcam Recording' }
+    { mode: 'screen', id: 'record-btn' },
+    { mode: 'webcam', id: 'webcamrecord-btn' },
+    { mode: 'camera', id: 'cameraonly-btn' },
+    { mode: 'audio', id: 'soundrecord-btn' }
 ];
+const modeLabels = { screen: 'Screen', webcam: 'Screen + webcam', camera: 'Webcam', audio: 'Sound' };
+const startingHints = {
+    screen: 'Allow your microphone, then choose what to share.',
+    webcam: 'Choose what to share, then allow your camera and microphone.',
+    camera: 'Allow your camera and microphone to begin.',
+    audio: 'Allow your microphone to begin.'
+};
+const requiredAccess = {
+    screen: 'screen and microphone',
+    webcam: 'screen, camera and microphone',
+    camera: 'camera and microphone',
+    audio: 'microphone'
+};
+const recordChoices = document.getElementById('record-choices');
+const livePanel = document.getElementById('live-panel');
+const stopButton = document.getElementById('stop-btn');
+const liveHint = document.getElementById('live-hint');
+const moreOptions = document.getElementById('more-options');
+let wasBusy = false;
 const webcamPreview = document.getElementById('webcam-preview');
 const recordingError = document.getElementById('recording-error');
 const recordingStatus = document.getElementById('recording-status');
@@ -23,7 +42,7 @@ let combinedStream = null;
 let webcamStream = null;
 let overlayWorker = null;
 let overlayTrack = null;
-let recordMode = 'screen'; // 'screen', 'audio', or 'webcam'
+let recordMode = 'screen'; // 'screen', 'webcam' (screen + webcam), 'camera' (webcam only), or 'audio'
 
 // Initialize IndexedDB
 let db;
@@ -40,6 +59,7 @@ const snoozeRemainingKey = 'snoozedRecordingsRemaining';
 const snoozeCountKey = 'payLaterUses';
 const maxSnoozes = 10;
 const firstModal = document.getElementById('firstmodal');
+const accessNote = document.getElementById('access-note');
 
 function snoozedRecordingsRemaining() {
     const remaining = Number(localStorage.getItem(snoozeRemainingKey));
@@ -56,6 +76,7 @@ function snoozesUsed() {
 }
 
 function updatePaymentPrompt() {
+    if (hasRecordingAccess()) accessNote.hidden = true;
     firstModal.style.display = hasRecordingAccess() || recording || preparing || saving ? 'none' : 'block';
     const snoozesLeft = snoozesUsed() < maxSnoozes;
     document.getElementById('pay-later-btn').hidden = !snoozesLeft;
@@ -67,6 +88,10 @@ function updatePaymentPrompt() {
 function requireRecordingAccess() {
     if (hasRecordingAccess()) return true;
     updatePaymentPrompt();
+    accessNote.textContent = snoozesUsed() < maxSnoozes
+        ? 'To start recording, buy Pro, or choose “I’ll pay later” under Other choices.'
+        : 'To start recording, buy Pro. Already bought it? Look under Other choices.';
+    accessNote.hidden = false;
     document.getElementById('spay').focus();
     return false;
 }
@@ -152,18 +177,53 @@ recordingButtons.forEach(({ mode, id }) => {
     document.getElementById(id).addEventListener('click', () => startRecording(mode));
 });
 
-function updateRecordingButtons() {
-    recordingButtons.forEach(({ mode, id, label }) => {
-        const button = document.getElementById(id);
-        const active = mode === recordMode;
-        button.disabled = preparing || saving || (recording && !active);
-        button.classList.toggle('recording', recording && active);
-        button.textContent = active && preparing ? 'Starting…'
-            : active && saving ? 'Saving…'
-            : active && recording ? 'Stop Recording' : label;
+stopButton.addEventListener('click', stopRecording);
+
+// Dropdowns behave like menus: they close after a choice, Escape, or leaving them.
+document.querySelectorAll('.dropdown').forEach(dropdown => {
+    dropdown.querySelector('.dropdown-menu').addEventListener('click', (event) => {
+        if (event.target.closest('button, a')) dropdown.open = false;
     });
-    document.getElementById('facemesh-btn').disabled = preparing || saving || recording;
+    document.addEventListener('click', (event) => {
+        if (!dropdown.contains(event.target)) dropdown.open = false;
+    });
+    dropdown.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape' || !dropdown.open) return;
+        dropdown.open = false;
+        dropdown.querySelector('summary').focus();
+    });
+    dropdown.addEventListener('focusout', (event) => {
+        if (event.relatedTarget && !dropdown.contains(event.relatedTarget)) dropdown.open = false;
+    });
+});
+
+// While busy, the choices give way to a single panel with the timer and Stop button.
+function updateRecordingButtons() {
+    const busy = recording || preparing || saving;
+    const focused = document.activeElement;
+    const focusInPanels = recordChoices.contains(focused) || livePanel.contains(focused);
+
+    recordingButtons.forEach(({ id }) => { document.getElementById(id).disabled = busy; });
+    document.getElementById('facemesh-btn').disabled = busy;
+    if (busy) moreOptions.open = false;
+    recordChoices.hidden = busy;
+    livePanel.hidden = !busy;
+    stopButton.disabled = preparing || saving;
+    stopButton.textContent = preparing ? 'Starting…' : saving ? 'Saving…' : 'Stop Recording';
+    liveHint.textContent = preparing ? startingHints[recordMode]
+        : saving ? 'Saving to this device…'
+        : recording ? 'Keep this tab open. Your recording is saved when you stop.' : '';
     updatePaymentPrompt();
+
+    // Keep keyboard users in place when the control they were using is swapped out.
+    if (busy && !stopButton.disabled && (focusInPanels || focused === document.body)) {
+        stopButton.focus({ preventScroll: true });
+    } else if (!busy && wasBusy && (focusInPanels || focused === document.body)) {
+        const { id } = recordingButtons.find(button => button.mode === recordMode);
+        const target = recordMode === 'audio' ? moreOptions.querySelector('summary') : document.getElementById(id);
+        target.focus({ preventScroll: true });
+    }
+    wasBusy = busy;
 }
 
 // Wire up listeners that depend on the DOM being ready.
@@ -224,6 +284,36 @@ function startMediaRecorder(stream, mode, videoBitsPerSecond, handlers) {
     throw recordingEncoderError(mode, lastError);
 }
 
+// Size the bitrate to the actual capture resolution. A flat 2 Mbps starves a 4K
+// stream and causes flicker; ~0.12 bits/pixel/frame keeps the encoder fed.
+function videoBitrate(track) {
+    const { width = 1920, height = 1080, frameRate = 30 } = track.getSettings();
+    return Math.min(Math.round(width * height * frameRate * 0.12), 40000000);
+}
+
+// A large preview when the webcam is the whole recording; a corner square when it is an overlay.
+function showWebcamPreview(full) {
+    webcamPreview.classList.toggle('webcam-preview--full', full);
+    webcamPreview.srcObject = webcamStream;
+    webcamPreview.hidden = false;
+    webcamPreview.play().catch(() => {});
+}
+
+function startErrorMessage(error, mode) {
+    if (error.encoderUnavailable) return error.message;
+    const needed = requiredAccess[mode];
+    if (error.name === 'NotAllowedError') {
+        return `Recording didn’t start because access was cancelled or blocked. Allow ${needed} access when Chrome asks, then try again.`;
+    }
+    if (error.name === 'NotFoundError') {
+        return `Recording didn’t start because a device is missing. Check your ${needed}, then try again.`;
+    }
+    if (error.name === 'NotReadableError') {
+        return `Recording didn’t start. Another app may be using your ${needed}. Close it, then try again.`;
+    }
+    return 'Could not start recording. Check device permissions and recording support, and try again.';
+}
+
 async function startRecording(mode = 'screen') {
     if (preparing || saving) return;
     if (recording) {
@@ -238,20 +328,35 @@ async function startRecording(mode = 'screen') {
     updateRecordingButtons();
     recordingError.textContent = '';
     recordingStatus.textContent = '';
-    downloadBtn.style.display = 'none';
     recordedChunks = [];
     mediaRecorder = null;
 
     try {
         if (!supportedRecordingTypes(mode).length) throw recordingEncoderError(mode);
         // Keep the existing microphone-first flow for screen and audio modes.
-        // Webcam mode opens the screen picker directly from the button click.
-        if (mode !== 'webcam') {
+        // Screen + webcam mode opens the screen picker directly from the button click.
+        if (mode === 'screen' || mode === 'audio') {
             micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
         }
 
         let videoBitsPerSecond;
-        if (mode !== 'audio') {
+        if (mode === 'camera') {
+            // One request, so Chrome asks for the camera and microphone together.
+            webcamStream = await navigator.mediaDevices.getUserMedia({
+                video: {
+                    width: { ideal: 1920 },
+                    height: { ideal: 1080 },
+                    frameRate: { ideal: 30, max: 30 }
+                },
+                audio: true
+            });
+            if (!recording) return;
+            const cameraTrack = webcamStream.getVideoTracks()[0];
+            cameraTrack.addEventListener('ended', stopRecording, { once: true });
+            videoBitsPerSecond = videoBitrate(cameraTrack);
+            combinedStream = new MediaStream(webcamStream.getTracks());
+            showWebcamPreview(true);
+        } else if (mode !== 'audio') {
             // 4K recording with optimized settings
             screenStream = await navigator.mediaDevices.getDisplayMedia({
                 video: {
@@ -269,11 +374,7 @@ async function startRecording(mode = 'screen') {
             videoTrack.contentHint = 'detail';
             videoTrack.addEventListener('ended', stopRecording, { once: true });
 
-            // Size the bitrate to the actual capture resolution. A flat 2 Mbps
-            // starves a 4K stream and causes flicker; ~0.12 bits/pixel/frame
-            // keeps the encoder fed across resolutions.
-            const { width = 1920, height = 1080, frameRate = 30 } = videoTrack.getSettings();
-            videoBitsPerSecond = Math.min(Math.round(width * height * frameRate * 0.12), 40000000);
+            videoBitsPerSecond = videoBitrate(videoTrack);
 
             let outputTrack = videoTrack;
             if (mode === 'webcam') {
@@ -290,9 +391,7 @@ async function startRecording(mode = 'screen') {
                 micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
                 if (!recording) return;
                 outputTrack = createWebcamOverlay(videoTrack, webcamStream.getVideoTracks()[0]);
-                webcamPreview.srcObject = webcamStream;
-                webcamPreview.hidden = false;
-                webcamPreview.play().catch(() => {});
+                showWebcamPreview(false);
             }
 
             combinedStream = new MediaStream([
@@ -354,9 +453,7 @@ async function startRecording(mode = 'screen') {
     } catch (err) {
         console.error('Error starting recording:', err);
         stopRecording();
-        recordingError.textContent = err.encoderUnavailable ? err.message : mode === 'webcam'
-            ? 'Could not start webcam recording. Check device permissions and recording support, and try again.'
-            : 'Could not start recording. Check device permissions and recording support, and try again.';
+        recordingError.textContent = startErrorMessage(err, mode);
     } finally {
         preparing = false;
         if (!recording) stopMediaTracks();
@@ -563,6 +660,8 @@ async function loadRecordings() {
 
     const recordingsList = document.getElementById('recordings-list');
     recordingsList.innerHTML = '';
+    document.getElementById('recordings-empty').hidden = recordings.length > 0;
+    document.getElementById('delete-all-btn').hidden = recordings.length === 0;
     
     recordings.sort((a, b) => b.timestamp - a.timestamp)
         .forEach(recording => {
@@ -578,12 +677,18 @@ function appendRecordingItem(recordingId, recording, thumbnailUrl) {
 
     const thumbnailImg = document.createElement('img');
     thumbnailImg.src = thumbnailUrl;
+    thumbnailImg.alt = '';
     listItem.appendChild(thumbnailImg);
 
     const infoDiv = document.createElement('div');
     infoDiv.className = 'recording-info';
     const formatLabel = recording.pendingMp4 ? 'MP4 conversion pending' : recording.fileExtension?.toUpperCase() || 'WEBM';
-    infoDiv.innerHTML = `<p>Recorded on: ${new Date(recording.timestamp).toLocaleString()} (${recording.type} - ${formatLabel})</p>`;
+    const title = document.createElement('p');
+    title.className = 'recording-title';
+    title.textContent = modeLabels[recording.type] || recording.type;
+    const details = document.createElement('p');
+    details.textContent = `${new Date(recording.timestamp).toLocaleString()} · ${formatLabel}`;
+    infoDiv.append(title, details);
     listItem.appendChild(infoDiv);
 
     const actionsDiv = document.createElement('div');
@@ -635,7 +740,7 @@ function appendRecordingItem(recordingId, recording, thumbnailUrl) {
         actionsDiv.append(playLink, downloadLink, deleteLink);
         if (recording.type !== 'audio' && recording.fileExtension === 'mp4' && !recording.optimizedMp4) {
             const convertLink = document.createElement('a');
-            convertLink.textContent = 'Format';
+            convertLink.textContent = 'Improve MP4';
             convertLink.href = '#';
             convertLink.title = 'Convert for better player compatibility and seeking. This may take a while.';
             convertLink.onclick = (event) => {
