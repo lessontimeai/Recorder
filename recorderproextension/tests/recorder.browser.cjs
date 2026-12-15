@@ -290,13 +290,13 @@ test('each snooze grants exactly three starts, persists across reloads, and allo
     await page.close();
 });
 
-test('pay later is offered at most ten times, then already purchased unlocks', async () => {
+test('pay later is offered at most ten times; I already paid is always offered and unlocks', async () => {
     const page = await openRecorder({ access: 'locked' });
     for (let i = 0; i < 10; i++) {
         assert.equal(await page.locator('#pay-later-btn').isVisible(), false);
         await page.locator('#pro-options summary').click();
         assert.equal(await page.locator('#pay-later-btn').isVisible(), true);
-        assert.equal(await page.locator('#restore-btn').isVisible(), false);
+        assert.equal(await page.locator('#restore-btn').isVisible(), true);
         await page.locator('#pay-later-btn').click();
         await page.evaluate(() => localStorage.setItem('snoozedRecordingsRemaining', '0'));
         await page.reload();

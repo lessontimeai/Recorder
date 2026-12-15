@@ -81,16 +81,14 @@ function updatePaymentPrompt() {
     const snoozesLeft = snoozesUsed() < maxSnoozes;
     document.getElementById('pay-later-btn').hidden = !snoozesLeft;
     document.getElementById('pay-later-tip').hidden = !snoozesLeft;
-    // Buyers on a new browser can use pay-later first; offer the unlock once that runs out.
-    document.getElementById('restore-btn').hidden = snoozesLeft;
 }
 
 function requireRecordingAccess() {
     if (hasRecordingAccess()) return true;
     updatePaymentPrompt();
     accessNote.textContent = snoozesUsed() < maxSnoozes
-        ? 'To start recording, buy Pro, or choose “I’ll pay later” under Other choices.'
-        : 'To start recording, buy Pro. Already bought it? Look under Other choices.';
+        ? 'To start recording, buy Pro, or choose “I’ll pay later” under Other choices. Already paid? Choose “I already paid”.'
+        : 'To start recording, buy Pro. Already paid? Choose “I already paid” under Other choices.';
     accessNote.hidden = false;
     document.getElementById('spay').focus();
     return false;
