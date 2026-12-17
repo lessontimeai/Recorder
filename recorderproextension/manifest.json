@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "RecorderPro",
-  "version": "2.0",
+  "version": "2.1",
   "description": "Record your screen in up to 4K, add a webcam overlay, or record just your webcam, with microphone audio.",
   "permissions": [],
   "content_security_policy": {

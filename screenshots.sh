@@ -189,6 +189,8 @@ async function main() {
             args: ['--enable-unsafe-extension-debugging',
                 '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']
         });
+        // Installing opens the live install page; keep it from loading the Google tag.
+        await context.route(/lessontime\.ai\/recorderpro\/installed/, route => route.abort());
         const session = await context.browser().newBrowserCDPSession();
         await session.send('Extensions.loadUnpacked', { path: extensionRoot });
         const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
@@ -236,10 +238,8 @@ async function main() {
         await tidy();
         await shot('01-overview');
 
-        await page.locator('#more-options summary').click();
+        await record('#soundrecord-btn', 3, '04-sound-only-recording');
         await tidy();
-        await shot('04-other-options');
-        await page.locator('#more-options summary').click();
 
         // Newest first: webcam only, then screen + webcam.
         await page.locator('.recording-actions a').filter({ hasText: /^Play$/ }).nth(1).click();

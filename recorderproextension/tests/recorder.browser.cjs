@@ -44,6 +44,8 @@ before(async () => {
         args: ['--enable-unsafe-extension-debugging',
             '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--no-sandbox']
     });
+    // Installing opens the live install page; keep it from loading the Google tag.
+    await context.route(/lessontime\.ai\/recorderpro\/installed/, route => route.abort());
     const browserSession = await context.browser().newBrowserCDPSession();
     await browserSession.send('Extensions.loadUnpacked', { path: root });
     const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
@@ -130,7 +132,7 @@ async function openRecorder(options = {}) {
         }
     }, options);
     await page.goto(`${extensionUrl}/recorder/index.html`);
-    await page.waitForFunction(() => typeof db !== 'undefined' && db && request.readyState === 'done');
+    await page.waitForFunction(() => typeof db !== 'undefined' && db && request.readyState === 'done' && !request.transaction);
     await page.evaluate(async () => {
         await deleteAllRecordings();
         await loadRecordings();
