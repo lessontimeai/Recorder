@@ -125,9 +125,6 @@ h1 {
     display: inline-block;
     font-size: 14px;
 }
-#more-options {
-    margin-top: 10px;
-}
 .dropdown summary {
     padding: 8px 12px;
     color: #344158;
@@ -421,6 +418,26 @@ h1 {
 #firstmodal .welcome-action:focus-visible {
     outline: 3px solid #2454cc;
     outline-offset: 3px;
+}
+
+#license-form {
+    margin: 12px 0 0;
+    font-size: 13px;
+}
+
+.license-row {
+    display: flex;
+    gap: 8px;
+    margin-top: 4px;
+}
+
+#license-input {
+    flex: 1;
+    min-width: 0;
+    padding: 8px 10px;
+    border: 1px solid #c3ccdc;
+    border-radius: 8px;
+    font: 13px monospace;
 }
 
 #access-note {

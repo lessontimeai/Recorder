@@ -29,7 +29,6 @@ const recordChoices = document.getElementById('record-choices');
 const livePanel = document.getElementById('live-panel');
 const stopButton = document.getElementById('stop-btn');
 const liveHint = document.getElementById('live-hint');
-const moreOptions = document.getElementById('more-options');
 let wasBusy = false;
 const webcamPreview = document.getElementById('webcam-preview');
 const recordingError = document.getElementById('recording-error');
@@ -52,9 +51,11 @@ request.onerror = (event) => {
     console.error('IndexedDB error:', event.target.errorCode);
 };
 
-// Access is granted by clicking payment or explicitly snoozing for three starts.
-// The payment click is an acknowledgement, not a verified checkout result.
+// Access is granted by a signed license key or by explicitly snoozing for three starts.
+// Browsers unlocked by the old payment click keep that flag.
 const paymentClickKey = 'paymentButtonClicked';
+const licenseKeyKey = 'licenseKey';
+let licensePublicKey = { kty: 'EC', crv: 'P-256', x: 'crbUY2TKDNv21z8IIIi-4qMEUdGUVK6-WC55jLni3uU', y: 'dGqB4GUSbC3q0oqxNecT2hD1rSzdEM50dSPR791W5nE' };
 const snoozeRemainingKey = 'snoozedRecordingsRemaining';
 const snoozeCountKey = 'payLaterUses';
 const maxSnoozes = 10;
@@ -108,14 +109,48 @@ document.getElementById('pay-later-btn').addEventListener('click', () => {
     document.getElementById('record-btn').focus();
 });
 
-function unlockPro() {
-    localStorage.setItem(paymentClickKey, 'true');
-    localStorage.removeItem(snoozeRemainingKey);
-    updatePaymentPrompt();
+function fromBase64Url(text) {
+    const binary = atob(text.replace(/-/g, '+').replace(/_/g, '/'));
+    return Uint8Array.from(binary, c => c.charCodeAt(0));
 }
 
-document.getElementById('spay').addEventListener('click', unlockPro);
-document.getElementById('restore-btn').addEventListener('click', unlockPro);
+async function isValidLicense(key) {
+    const [tag, body, signature, extra] = key.split('.');
+    if (tag !== 'RP1' || !body || !signature || extra !== undefined) return false;
+    try {
+        if (JSON.parse(new TextDecoder().decode(fromBase64Url(body))).p !== 'recorderpro') return false;
+        const publicKey = await crypto.subtle.importKey('jwk', licensePublicKey, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+        return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, publicKey,
+            fromBase64Url(signature), new TextEncoder().encode(`${tag}.${body}`));
+    } catch {
+        return false;
+    }
+}
+
+const licenseForm = document.getElementById('license-form');
+const licenseInput = document.getElementById('license-input');
+
+document.getElementById('restore-btn').addEventListener('click', () => {
+    licenseForm.hidden = false;
+    licenseInput.focus();
+});
+
+licenseForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const key = licenseInput.value.trim();
+    if (!await isValidLicense(key)) {
+        accessNote.textContent = 'That license key isn’t valid. Copy it again from your thank-you page, or email info@lessontime.ai with your receipt.';
+        accessNote.hidden = false;
+        licenseInput.focus();
+        return;
+    }
+    localStorage.setItem(licenseKeyKey, key);
+    localStorage.setItem(paymentClickKey, 'true');
+    localStorage.removeItem(snoozeRemainingKey);
+    licenseForm.hidden = true;
+    updatePaymentPrompt();
+    document.getElementById('record-btn').focus();
+});
 
 window.addEventListener('storage', updatePaymentPrompt);
 updatePaymentPrompt();
@@ -203,7 +238,6 @@ function updateRecordingButtons() {
 
     recordingButtons.forEach(({ id }) => { document.getElementById(id).disabled = busy; });
     document.getElementById('facemesh-btn').disabled = busy;
-    if (busy) moreOptions.open = false;
     recordChoices.hidden = busy;
     livePanel.hidden = !busy;
     stopButton.disabled = preparing || saving;
@@ -218,8 +252,7 @@ function updateRecordingButtons() {
         stopButton.focus({ preventScroll: true });
     } else if (!busy && wasBusy && (focusInPanels || focused === document.body)) {
         const { id } = recordingButtons.find(button => button.mode === recordMode);
-        const target = recordMode === 'audio' ? moreOptions.querySelector('summary') : document.getElementById(id);
-        target.focus({ preventScroll: true });
+        document.getElementById(id).focus({ preventScroll: true });
     }
     wasBusy = busy;
 }

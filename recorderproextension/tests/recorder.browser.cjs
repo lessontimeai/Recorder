@@ -10,6 +10,27 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
 let context, profile, extensionUrl;
+const { generateKeyPairSync, sign } = require('node:crypto');
+const testLicense = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+
+function licenseFor(payload, key = testLicense.privateKey) {
+    const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    const signature = sign('sha256', Buffer.from(`RP1.${body}`), { key, dsaEncoding: 'ieee-p1363' });
+    return `RP1.${body}.${signature.toString('base64url')}`;
+}
+
+// Pages verify keys against the test public key; the real private key never enters tests.
+async function useTestLicenseKey(page) {
+    const { kty, crv, x, y } = testLicense.publicKey.export({ format: 'jwk' });
+    await page.evaluate(jwk => { licensePublicKey = jwk; }, { kty, crv, x, y });
+}
+
+async function activate(page, key) {
+    await page.locator('#pro-options summary').click();
+    await page.locator('#restore-btn').click();
+    await page.locator('#license-input').fill(key);
+    await page.locator('#license-form button').click();
+}
 const root = process.env.EXTENSION_ROOT ? path.resolve(process.env.EXTENSION_ROOT) : path.resolve(__dirname, '..');
 
 before(async () => {
@@ -116,9 +137,8 @@ async function openRecorder(options = {}) {
     return page;
 }
 
-// Sound and Face Mesh live in the "Other options" dropdown.
+// Every recording choice is a visible button.
 async function choose(page, id) {
-    if (['#soundrecord-btn', '#facemesh-btn'].includes(id)) await page.locator('#more-options summary').click();
     await page.locator(id).click();
 }
 
@@ -237,7 +257,7 @@ async function inspectAudio(page) {
     });
 }
 
-test('recording requires an explicit payment click or snooze, including legacy users', async () => {
+test('recording requires a license key or snooze; the payment click alone does not unlock', async () => {
     const page = await openRecorder({ access: 'locked' });
     await page.evaluate(() => { window.open = () => { throw new Error('External recorder must stay locked'); }; });
     for (const id of ['record-btn', 'soundrecord-btn', 'webcamrecord-btn', 'cameraonly-btn', 'facemesh-btn']) {
@@ -254,7 +274,13 @@ test('recording requires an explicit payment click or snooze, including legacy u
     // Prevent checkout navigation while exercising the real payment click handler.
     await page.locator('#spay').evaluate(el => el.addEventListener('click', event => event.preventDefault()));
     await page.locator('#spay').click();
-    assert.equal(await page.evaluate(() => localStorage.getItem('paymentButtonClicked')), 'true');
+    assert.equal(await page.evaluate(() => localStorage.getItem('paymentButtonClicked')), null);
+    assert.equal(await page.locator('#firstmodal').isVisible(), true);
+    await useTestLicenseKey(page);
+    const key = licenseFor({ p: 'recorderpro', id: 'abc' });
+    await activate(page, key);
+    await page.waitForFunction(() => localStorage.getItem('paymentButtonClicked') === 'true');
+    assert.equal(await page.evaluate(() => localStorage.getItem('licenseKey')), key);
     await page.reload();
     assert.equal(await page.locator('#firstmodal').isVisible(), false);
     await start(page, '#soundrecord-btn');
@@ -290,7 +316,7 @@ test('each snooze grants exactly three starts, persists across reloads, and allo
     await page.close();
 });
 
-test('pay later is offered at most ten times; I already paid is always offered and unlocks', async () => {
+test('pay later is offered at most ten times; I already paid is always offered and needs a valid key', async () => {
     const page = await openRecorder({ access: 'locked' });
     for (let i = 0; i < 10; i++) {
         assert.equal(await page.locator('#pay-later-btn').isVisible(), false);
@@ -308,7 +334,33 @@ test('pay later is offered at most ten times; I already paid is always offered a
     assert.equal(await page.locator('#restore-btn').isVisible(), true);
     assert.equal(await page.evaluate(() => localStorage.getItem('payLaterUses')), '10');
     await page.locator('#restore-btn').click();
-    assert.equal(await page.evaluate(() => localStorage.getItem('paymentButtonClicked')), 'true');
+    assert.equal(await page.evaluate(() => localStorage.getItem('paymentButtonClicked')), null);
+    assert.equal(await page.locator('#license-input').isVisible(), true);
+    await useTestLicenseKey(page);
+    const other = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey;
+    const good = licenseFor({ p: 'recorderpro', id: 'abc' });
+    const [tag, , signature] = good.split('.');
+    const forged = `${tag}.${Buffer.from(JSON.stringify({ p: 'recorderpro', id: 'xyz' })).toString('base64url')}.${signature}`;
+    for (const bad of ['RecorderPro1', licenseFor({ p: 'recorderpro', id: 'abc' }, other), licenseFor({ p: 'other', id: 'abc' }), forged, `${good}.x`]) {
+        await page.locator('#license-input').fill(bad);
+        await page.locator('#license-form button').click();
+        await page.locator('#access-note', { hasText: 'isn’t valid' }).waitFor();
+        assert.equal(await page.evaluate(() => localStorage.getItem('paymentButtonClicked')), null, bad);
+    }
+    await page.locator('#license-input').fill(`  ${good}\n`);
+    await page.locator('#license-form button').click();
+    await page.waitForFunction(() => localStorage.getItem('paymentButtonClicked') === 'true');
+    assert.equal(await page.locator('#firstmodal').isVisible(), false);
+    await page.close();
+});
+
+test('the built-in key rejects keys signed by anyone else, and legacy unlocks keep working', async () => {
+    const page = await openRecorder({ access: 'locked' });
+    await activate(page, licenseFor({ p: 'recorderpro', id: 'abc' }));
+    await page.locator('#access-note', { hasText: 'isn’t valid' }).waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem('paymentButtonClicked')), null);
+    await page.evaluate(() => localStorage.setItem('paymentButtonClicked', 'true'));
+    await page.reload();
     assert.equal(await page.locator('#firstmodal').isVisible(), false);
     await page.close();
 });
@@ -451,29 +503,22 @@ for (const options of [{ deny: 'camera' }, { defer: 'camera' }]) {
     });
 }
 
-test('Other options keeps less-used choices tucked away and closes predictably', async () => {
+test('every recording choice is visible and keyboard focus returns after recording', async () => {
     const page = await openRecorder();
-    const sound = page.locator('#soundrecord-btn');
-    const summary = page.locator('#more-options summary');
-    assert.equal(await sound.isVisible(), false);
-    await summary.click();
-    assert.equal(await sound.isVisible(), true);
-    await page.keyboard.press('Escape');
-    assert.equal(await sound.isVisible(), false);
-    await summary.click();
-    await page.locator('h1').click();
-    assert.equal(await sound.isVisible(), false);
+    for (const id of ['record-btn', 'webcamrecord-btn', 'cameraonly-btn', 'soundrecord-btn', 'facemesh-btn']) {
+        assert.equal(await page.locator(`#${id}`).isVisible(), true, id);
+    }
+    assert.equal(await page.locator('#more-options').count(), 0);
     assert.equal(await page.locator('#delete-all-btn').isVisible(), false);
     assert.equal(await page.locator('#recordings-empty').isVisible(), true);
     // Keyboard users land on Stop, then return to where they started.
-    await summary.press('Enter');
-    await sound.press('Enter');
+    await page.locator('#soundrecord-btn').press('Enter');
     await page.waitForFunction(() => !preparing && recording);
     assert.equal(await page.locator(':focus').getAttribute('id'), 'stop-btn');
     await delay(1100);
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => !recording && !saving);
-    assert.equal(await page.evaluate(() => document.activeElement.tagName), 'SUMMARY');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'soundrecord-btn');
     await page.locator('#delete-all-btn').waitFor();
     await page.close();
 });
