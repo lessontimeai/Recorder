@@ -55,7 +55,6 @@ request.onerror = (event) => {
 // Browsers unlocked by the old payment click keep that flag.
 const paymentClickKey = 'paymentButtonClicked';
 const licenseKeyKey = 'licenseKey';
-let licensePublicKey = { kty: 'EC', crv: 'P-256', x: 'crbUY2TKDNv21z8IIIi-4qMEUdGUVK6-WC55jLni3uU', y: 'dGqB4GUSbC3q0oqxNecT2hD1rSzdEM50dSPR791W5nE' };
 const snoozeRemainingKey = 'snoozedRecordingsRemaining';
 const snoozeCountKey = 'payLaterUses';
 const maxSnoozes = 10;
@@ -109,24 +108,6 @@ document.getElementById('pay-later-btn').addEventListener('click', () => {
     document.getElementById('record-btn').focus();
 });
 
-function fromBase64Url(text) {
-    const binary = atob(text.replace(/-/g, '+').replace(/_/g, '/'));
-    return Uint8Array.from(binary, c => c.charCodeAt(0));
-}
-
-async function isValidLicense(key) {
-    const [tag, body, signature, extra] = key.split('.');
-    if (tag !== 'RP1' || !body || !signature || extra !== undefined) return false;
-    try {
-        if (JSON.parse(new TextDecoder().decode(fromBase64Url(body))).p !== 'recorderpro') return false;
-        const publicKey = await crypto.subtle.importKey('jwk', licensePublicKey, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
-        return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, publicKey,
-            fromBase64Url(signature), new TextEncoder().encode(`${tag}.${body}`));
-    } catch {
-        return false;
-    }
-}
-
 const licenseForm = document.getElementById('license-form');
 const licenseInput = document.getElementById('license-input');
 
@@ -135,22 +116,66 @@ document.getElementById('restore-btn').addEventListener('click', () => {
     licenseInput.focus();
 });
 
-licenseForm.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const key = licenseInput.value.trim();
-    if (!await isValidLicense(key)) {
-        accessNote.textContent = 'That license key isn’t valid. Copy it again from your thank-you page, or email info@lessontime.ai with your receipt.';
-        accessNote.hidden = false;
-        licenseInput.focus();
-        return;
-    }
+const licenseDetails = document.getElementById('license-details');
+const licenseShown = document.getElementById('license-shown');
+const licenseCopy = document.getElementById('license-copy');
+
+function showLicense() {
+    const key = localStorage.getItem(licenseKeyKey);
+    licenseDetails.hidden = !key;
+    licenseShown.value = key || '';
+}
+
+async function activateLicense(key) {
+    if (!await isValidLicense(key)) return false;
     localStorage.setItem(licenseKeyKey, key);
     localStorage.setItem(paymentClickKey, 'true');
     localStorage.removeItem(snoozeRemainingKey);
     licenseForm.hidden = true;
     updatePaymentPrompt();
-    document.getElementById('record-btn').focus();
+    showLicense();
+    recordingStatus.textContent = 'Pro is activated. Thank you for your purchase!';
+    return true;
+}
+
+licenseForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (await activateLicense(licenseInput.value.trim())) {
+        document.getElementById('record-btn').focus();
+        return;
+    }
+    accessNote.textContent = 'That license key isn’t valid. Copy it again from your thank-you page, or email info@lessontime.ai with your receipt.';
+    accessNote.hidden = false;
+    licenseInput.focus();
 });
+
+// A complete pasted key activates without pressing Activate.
+licenseInput.addEventListener('input', () => {
+    if (/^RP1\.[\w-]+\.[\w-]+$/.test(licenseInput.value.trim())) licenseForm.requestSubmit();
+});
+
+// The background worker opens the recorder with #license=<key> after the thanks page hands it over.
+async function activateFromAddress() {
+    const key = new URLSearchParams(location.hash.slice(1)).get('license');
+    if (!key) return;
+    history.replaceState(null, '', location.pathname);
+    await activateLicense(key.trim());
+}
+
+licenseCopy.addEventListener('click', async () => {
+    licenseShown.select();
+    try {
+        await navigator.clipboard.writeText(licenseShown.value);
+        licenseCopy.textContent = 'Copied';
+    } catch {
+        document.execCommand('copy');
+    }
+});
+
+window.addEventListener('hashchange', activateFromAddress);
+window.addEventListener('storage', showLicense);
+showLicense();
+activateFromAddress();
 
 window.addEventListener('storage', updatePaymentPrompt);
 updatePaymentPrompt();

@@ -92,6 +92,15 @@
 
                 <p id="recording-status" role="status"></p>
                 <p id="recording-error" role="alert"></p>
+
+                <details id="license-details" hidden>
+                    <summary>Pro is active · Show license key</summary>
+                    <div class="license-row">
+                        <input id="license-shown" type="text" readonly aria-label="Your license key">
+                        <button id="license-copy" type="button" class="welcome-action welcome-action--primary">Copy</button>
+                    </div>
+                    <p class="record-hint">Use this key to activate Pro in your other browsers.</p>
+                </details>
             </div>
 
             <div class="recordings-section">
@@ -118,6 +127,7 @@
         · <a href="mailto:info@lessontime.ai">Contact us</a>
     </footer>
     <script src="mp4-export.js"></script>
+    <script src="license.js"></script>
     <script src="recorder.js"></script>
 </body>
 </html>

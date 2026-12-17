@@ -440,6 +440,40 @@ h1 {
     font: 13px monospace;
 }
 
+#license-details {
+    margin: 16px 0 0;
+    color: #526078;
+    font-size: 13px;
+    text-align: left;
+}
+
+#license-details summary {
+    cursor: pointer;
+}
+
+#license-details .license-row {
+    margin-top: 8px;
+}
+
+#license-shown {
+    flex: 1;
+    min-width: 0;
+    padding: 8px 10px;
+    border: 1px solid #c3ccdc;
+    border-radius: 8px;
+    font: 13px monospace;
+}
+
+#license-details .welcome-action {
+    padding: 8px 16px;
+    color: #fff;
+    background-color: #2454cc;
+    border: 0;
+    border-radius: 8px;
+    font: 600 14px/1.4 Arial, sans-serif;
+    cursor: pointer;
+}
+
 #access-note {
     margin: 10px 0 0;
     color: #243b64;

@@ -25,11 +25,11 @@ async function useTestLicenseKey(page) {
     await page.evaluate(jwk => { licensePublicKey = jwk; }, { kty, crv, x, y });
 }
 
+// A complete key activates on paste, without pressing Activate.
 async function activate(page, key) {
     await page.locator('#pro-options summary').click();
     await page.locator('#restore-btn').click();
     await page.locator('#license-input').fill(key);
-    await page.locator('#license-form button').click();
 }
 const root = process.env.EXTENSION_ROOT ? path.resolve(process.env.EXTENSION_ROOT) : path.resolve(__dirname, '..');
 
@@ -68,6 +68,7 @@ async function openRecorder(options = {}) {
             localStorage.removeItem('snoozedRecordingsRemaining');
             localStorage.removeItem('payLaterUses');
             localStorage.removeItem('paymentButtonClicked');
+            localStorage.removeItem('licenseKey');
             if (options.access !== 'locked') localStorage.setItem('paymentButtonClicked', 'true');
             sessionStorage.setItem('testAccessInitialized', 'true');
         }
@@ -348,10 +349,63 @@ test('pay later is offered at most ten times; I already paid is always offered a
         assert.equal(await page.evaluate(() => localStorage.getItem('paymentButtonClicked')), null, bad);
     }
     await page.locator('#license-input').fill(`  ${good}\n`);
-    await page.locator('#license-form button').click();
     await page.waitForFunction(() => localStorage.getItem('paymentButtonClicked') === 'true');
     assert.equal(await page.locator('#firstmodal').isVisible(), false);
     await page.close();
+});
+
+test('a key handed over in the address activates once, and the key stays viewable and copyable', async () => {
+    const page = await openRecorder({ access: 'locked' });
+    await useTestLicenseKey(page);
+    assert.equal(await page.locator('#license-details').isVisible(), false);
+    const forged = licenseFor({ p: 'recorderpro', id: 'abc' }, generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey);
+    await page.evaluate(k => { location.hash = `license=${encodeURIComponent(k)}`; }, forged);
+    await page.waitForFunction(() => location.hash === '');
+    assert.equal(await page.evaluate(() => localStorage.getItem('paymentButtonClicked')), null);
+    const key = licenseFor({ p: 'recorderpro', id: 'abc' });
+    await page.evaluate(k => { location.hash = `license=${encodeURIComponent(k)}`; }, key);
+    await page.waitForFunction(() => localStorage.getItem('paymentButtonClicked') === 'true');
+    assert.equal(await page.evaluate(() => location.hash), '');
+    assert.equal(await page.locator('#firstmodal').isVisible(), false);
+    assert.match(await page.locator('#recording-status').textContent(), /Pro is activated/);
+    await page.reload();
+    await page.locator('#license-details summary').click();
+    assert.equal(await page.locator('#license-shown').inputValue(), key);
+    await page.evaluate(() => { navigator.clipboard.writeText = async text => { window.copied = text; }; });
+    await page.locator('#license-copy').click();
+    await page.locator('#license-copy', { hasText: 'Copied' }).waitFor();
+    assert.equal(await page.evaluate(() => window.copied), key);
+    await page.close();
+});
+
+test('only lessontime.ai can hand over a key, and only a valid key opens the recorder', async () => {
+    const worker = context.serviceWorkers().find(w => w.url().startsWith(extensionUrl));
+    const { kty, crv, x, y } = testLicense.publicKey.export({ format: 'jwk' });
+    await worker.evaluate(jwk => { licensePublicKey = jwk; }, { kty, crv, x, y });
+    const id = new URL(extensionUrl).host;
+    await context.route(/^https:\/\/(lessontime\.ai|example\.com)\//, route => route.fulfill({ contentType: 'text/html', body: '<p>test</p>' }));
+    const other = await context.newPage();
+    await other.goto('https://example.com/');
+    assert.equal(await other.evaluate(() => typeof chrome !== 'undefined' && !!chrome.runtime?.sendMessage), false);
+    await other.close();
+    const site = await context.newPage();
+    await site.goto('https://lessontime.ai/thanks/');
+    const send = message => site.evaluate(([extId, msg]) => new Promise(resolve => {
+        chrome.runtime.sendMessage(extId, msg, res => resolve(chrome.runtime.lastError ? 'no-response' : res));
+    }), [id, message]);
+    const before = context.pages().length;
+    assert.deepEqual(await send({ type: 'activate-license', key: 'RP1.bad.key' }), { ok: false });
+    assert.equal(await send({ type: 'something-else', key: licenseFor({ p: 'recorderpro', id: 'abc' }) }), 'no-response');
+    assert.equal(context.pages().length, before);
+    const key = licenseFor({ p: 'recorderpro', id: 'abc' });
+    const opened = context.waitForEvent('page');
+    assert.deepEqual(await send({ type: 'activate-license', key: ` ${key} ` }), { ok: true });
+    const recorder = await opened;
+    await recorder.waitForURL(/recorder\/index\.html/);
+    assert.ok(recorder.url().startsWith(`${extensionUrl}/recorder/index.html`));
+    await context.unroute(/^https:\/\/(lessontime\.ai|example\.com)\//);
+    await recorder.close();
+    await site.close();
 });
 
 test('the built-in key rejects keys signed by anyone else, and legacy unlocks keep working', async () => {
