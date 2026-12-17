@@ -29,30 +29,54 @@ No dependencies. Node 18 or later.
 
 ## Deploy behind nginx
 
+Node 18 or later on the server. Run the service as its own user, with the Stripe key in a root-only file.
+
+```
+# copy files (from this folder)
+scp server.js license.js package.json private-key.pem you@server:/tmp/
+
+# on the server
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin recorderpro
+sudo mkdir -p /opt/recorderpro-license
+sudo mv /tmp/server.js /tmp/license.js /tmp/package.json /tmp/private-key.pem /opt/recorderpro-license/
+sudo chown -R root:root /opt/recorderpro-license
+sudo chown recorderpro /opt/recorderpro-license/private-key.pem
+sudo chmod 400 /opt/recorderpro-license/private-key.pem
+sudo install -m 600 /dev/null /etc/recorderpro-license.env   # then add: STRIPE_SECRET_KEY=rk_live_...
+```
+
 ```
 # /etc/systemd/system/recorderpro-license.service
+[Unit]
+Description=RecorderPro license server
+After=network-online.target
+
 [Service]
+User=recorderpro
 WorkingDirectory=/opt/recorderpro-license
-Environment=STRIPE_SECRET_KEY=rk_live_...
-ExecStart=/usr/bin/node server.js
+EnvironmentFile=/etc/recorderpro-license.env
+ExecStart=/usr/bin/env node server.js
 Restart=always
-User=www-data
 
 [Install]
 WantedBy=multi-user.target
 ```
 
+`sudo systemctl daemon-reload && sudo systemctl enable --now recorderpro-license`
+
 ```
-# inside the lessontime.ai server block
+# in the lessontime.ai server block that listens on 443
 location = /api/license {
     proxy_pass http://127.0.0.1:8787/license;
 }
 ```
 
-Then `systemctl enable --now recorderpro-license` and `nginx -s reload`.
+`sudo nginx -t && sudo systemctl reload nginx`
 
-Check: `curl -i 'https://lessontime.ai/api/license?session_id=cs_live_<a real paid session>'` returns 200 with a key;
-an invalid ID returns 400.
+Check:
+- `curl -i 'http://127.0.0.1:8787/license?session_id=bad'` and `curl -i 'https://lessontime.ai/api/license?session_id=bad'` return 400.
+- `curl -s 'https://lessontime.ai/api/license?session_id=cs_live_<a real paid session>'` returns `{"key":"RP1...."}`.
+- A 502 means Stripe refused the call: `sudo journalctl -u recorderpro-license -n 50`.
 
 ## Test
 
