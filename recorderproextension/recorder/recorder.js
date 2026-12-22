@@ -51,62 +51,59 @@ request.onerror = (event) => {
     console.error('IndexedDB error:', event.target.errorCode);
 };
 
-// Access is granted by a signed license key or by explicitly snoozing for three starts.
+// Everyone starts with three free recordings; a signed license key removes the limit.
 // Browsers unlocked by the old payment click keep that flag.
 const paymentClickKey = 'paymentButtonClicked';
 const licenseKeyKey = 'licenseKey';
-const snoozeRemainingKey = 'snoozedRecordingsRemaining';
-const snoozeCountKey = 'payLaterUses';
-const maxSnoozes = 10;
+// Named by the earlier "pay later" option, so its users keep the recordings they had left.
+const freeRemainingKey = 'snoozedRecordingsRemaining';
+const freeRecordings = 3;
 const firstModal = document.getElementById('firstmodal');
 const accessNote = document.getElementById('access-note');
 
-function snoozedRecordingsRemaining() {
-    const remaining = Number(localStorage.getItem(snoozeRemainingKey));
-    return Number.isInteger(remaining) && remaining >= 0 && remaining <= 3 ? remaining : 0;
+function isPro() {
+    return localStorage.getItem(paymentClickKey) === 'true';
+}
+
+function freeRecordingsRemaining() {
+    const stored = localStorage.getItem(freeRemainingKey);
+    if (stored === null) return freeRecordings;
+    const remaining = Number(stored);
+    return Number.isInteger(remaining) && remaining >= 0 && remaining <= freeRecordings ? remaining : 0;
 }
 
 function hasRecordingAccess() {
-    return localStorage.getItem(paymentClickKey) === 'true' || snoozedRecordingsRemaining() > 0;
-}
-
-function snoozesUsed() {
-    const used = Number(localStorage.getItem(snoozeCountKey));
-    return Number.isInteger(used) && used > 0 ? used : 0;
+    return isPro() || freeRecordingsRemaining() > 0;
 }
 
 function updatePaymentPrompt() {
+    const remaining = freeRecordingsRemaining();
     if (hasRecordingAccess()) accessNote.hidden = true;
-    firstModal.style.display = hasRecordingAccess() || recording || preparing || saving ? 'none' : 'block';
-    const snoozesLeft = snoozesUsed() < maxSnoozes;
-    document.getElementById('pay-later-btn').hidden = !snoozesLeft;
-    document.getElementById('pay-later-tip').hidden = !snoozesLeft;
+    firstModal.hidden = isPro() || recording || preparing || saving;
+    // Buying stays a quiet option until the free recordings are used.
+    firstModal.classList.toggle('pro-modal--trial', remaining > 0);
+    document.getElementById('pro-title').textContent = remaining === freeRecordings
+        ? `Your first ${freeRecordings} recordings are free`
+        : remaining > 0 ? `${remaining} free recording${remaining === 1 ? '' : 's'} left`
+        : 'You’ve used your free recordings';
+    document.getElementById('pro-offer').textContent = remaining === freeRecordings
+        ? 'Try every recording mode, with no account and no watermark. After that, Pro is $5 once for unlimited recordings.'
+        : remaining > 0 ? 'Like it? Pro is $5 once for unlimited recordings. No subscription.'
+        : 'Keep recording with Pro: $5 once for unlimited recordings, no subscription. Your saved recordings are still yours to play and download.';
 }
 
 function requireRecordingAccess() {
     if (hasRecordingAccess()) return true;
     updatePaymentPrompt();
-    accessNote.textContent = snoozesUsed() < maxSnoozes
-        ? 'To start recording, buy Pro, or choose “I’ll pay later” under Other choices. Already paid? Choose “I already paid”.'
-        : 'To start recording, buy Pro. Already paid? Choose “I already paid” under Other choices.';
+    accessNote.textContent = 'To record again, get Pro. Already paid? Choose “I already paid” under Other choices.';
     accessNote.hidden = false;
     document.getElementById('spay').focus();
     return false;
 }
 
-function consumeSnoozedRecording() {
-    if (localStorage.getItem(paymentClickKey) !== 'true') {
-        localStorage.setItem(snoozeRemainingKey, String(Math.max(0, snoozedRecordingsRemaining() - 1)));
-    }
+function useFreeRecording() {
+    if (!isPro()) localStorage.setItem(freeRemainingKey, String(Math.max(0, freeRecordingsRemaining() - 1)));
 }
-
-document.getElementById('pay-later-btn').addEventListener('click', () => {
-    if (snoozesUsed() >= maxSnoozes) return;
-    localStorage.setItem(snoozeCountKey, String(snoozesUsed() + 1));
-    localStorage.setItem(snoozeRemainingKey, '3');
-    updatePaymentPrompt();
-    document.getElementById('record-btn').focus();
-});
 
 const licenseForm = document.getElementById('license-form');
 const licenseInput = document.getElementById('license-input');
@@ -130,7 +127,6 @@ async function activateLicense(key) {
     if (!await isValidLicense(key)) return false;
     localStorage.setItem(licenseKeyKey, key);
     localStorage.setItem(paymentClickKey, 'true');
-    localStorage.removeItem(snoozeRemainingKey);
     licenseForm.hidden = true;
     updatePaymentPrompt();
     showLicense();
@@ -226,9 +222,6 @@ function stopTimer() {
 document.getElementById('facemesh-btn').addEventListener('click', () => {
     if (preparing || saving || recording || !requireRecordingAccess()) return;
     window.open('https://lessontime.ai/recorderpro', '_blank', 'noopener,noreferrer');
-    // This recorder runs on another site, so count the launch as its use.
-    consumeSnoozedRecording();
-    updatePaymentPrompt();
 });
 
 recordingButtons.forEach(({ mode, id }) => {
@@ -483,6 +476,8 @@ async function startRecording(mode = 'screen') {
                 if (!blob.size) throw new Error('The recorder produced no data');
                 const thumbnail = mode !== 'audio' ? await generateThumbnail(blob).catch(() => null) : null;
                 await saveRecording(blob, thumbnail, mode, actualType.startsWith('video/mp4') ? 'mp4' : 'webm');
+                // Failed or cancelled recordings don't use up a free one.
+                useFreeRecording();
             } catch (error) {
                 console.error('Error processing recording:', error);
                 recordingError.textContent = 'The recording could not be saved. Please try again.';
@@ -498,13 +493,12 @@ async function startRecording(mode = 'screen') {
             stopRecording();
             recordingError.textContent = 'Recording stopped because of an error. Any captured footage will be saved.';
         };
-        // Recheck after permission prompts in case another tab used the allowance.
+        // Recheck after permission prompts in case another tab used the last free recording.
         if (!hasRecordingAccess()) {
             stopRecording();
             return;
         }
         mediaRecorder = startMediaRecorder(combinedStream, mode, videoBitsPerSecond, handlers);
-        consumeSnoozedRecording();
         startTimer();
     } catch (err) {
         console.error('Error starting recording:', err);

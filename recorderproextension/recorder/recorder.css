@@ -415,6 +415,16 @@ h1 {
     background-color: #1e46ad;
 }
 
+#firstmodal.pro-modal--trial #spay {
+    color: #2454cc;
+    background-color: #fff;
+    border: 1px solid #2454cc;
+}
+
+#firstmodal.pro-modal--trial #spay:hover {
+    background-color: #e6ebf5;
+}
+
 #firstmodal .welcome-action:focus-visible {
     outline: 3px solid #2454cc;
     outline-offset: 3px;

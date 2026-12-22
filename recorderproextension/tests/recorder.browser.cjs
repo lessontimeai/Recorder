@@ -71,7 +71,8 @@ async function openRecorder(options = {}) {
             localStorage.removeItem('payLaterUses');
             localStorage.removeItem('paymentButtonClicked');
             localStorage.removeItem('licenseKey');
-            if (options.access !== 'locked') localStorage.setItem('paymentButtonClicked', 'true');
+            if (options.access === 'locked') localStorage.setItem('snoozedRecordingsRemaining', '0');
+            else if (options.access !== 'trial') localStorage.setItem('paymentButtonClicked', 'true');
             sessionStorage.setItem('testAccessInitialized', 'true');
         }
         window.testMedia = { calls: [], tracks: [], options };
@@ -145,11 +146,7 @@ async function choose(page, id) {
     await page.locator(id).click();
 }
 
-// Pay later and the other purchase alternatives live beside the Buy button.
-async function payLater(page) {
-    await page.locator('#pro-options summary').click();
-    await page.locator('#pay-later-btn').click();
-}
+const freeLeft = page => page.evaluate(() => localStorage.getItem('snoozedRecordingsRemaining'));
 
 async function start(page, id) {
     await choose(page, id);
@@ -260,7 +257,7 @@ async function inspectAudio(page) {
     });
 }
 
-test('recording requires a license key or snooze; the payment click alone does not unlock', async () => {
+test('recording requires a license key once the free ones are used; the payment click alone does not unlock', async () => {
     const page = await openRecorder({ access: 'locked' });
     await page.evaluate(() => { window.open = () => { throw new Error('External recorder must stay locked'); }; });
     for (const id of ['record-btn', 'soundrecord-btn', 'webcamrecord-btn', 'cameraonly-btn', 'facemesh-btn']) {
@@ -271,7 +268,7 @@ test('recording requires a license key or snooze; the payment click alone does n
         assert.deepEqual(await page.evaluate(() => testMedia.calls), []);
         assert.equal(await page.evaluate(() => recording), false);
     }
-    assert.equal(await page.evaluate(() => localStorage.getItem('snoozedRecordingsRemaining')), null);
+    assert.equal(await freeLeft(page), '0');
     await page.reload();
     assert.equal(await page.locator('#firstmodal').isVisible(), true);
     // Prevent checkout navigation while exercising the real payment click handler.
@@ -289,53 +286,68 @@ test('recording requires a license key or snooze; the payment click alone does n
     await start(page, '#soundrecord-btn');
     await delay(1100);
     await stop(page);
-    assert.equal(await page.evaluate(() => localStorage.getItem('snoozedRecordingsRemaining')), null);
+    assert.equal(await freeLeft(page), '0');
     await page.close();
 });
 
-test('each snooze grants exactly three starts, persists across reloads, and allows stopping the last one', async () => {
-    const page = await openRecorder({ access: 'locked' });
-    await payLater(page);
+test('new users get three free recordings in any mode, then the offer blocks recording', async () => {
+    const page = await openRecorder({ access: 'trial' });
+    assert.equal(await freeLeft(page), null);
+    assert.equal(await page.locator('#pro-title').textContent(), 'Your first 3 recordings are free');
+    const titles = ['You’ve used your free recordings', '1 free recording left', '2 free recordings left'];
     for (let remaining = 2; remaining >= 0; remaining--) {
         await start(page, '#soundrecord-btn');
-        assert.equal(await page.evaluate(() => localStorage.getItem('snoozedRecordingsRemaining')), String(remaining));
         assert.equal(await page.locator('#firstmodal').isVisible(), false);
         await delay(1100);
         await stop(page);
-        assert.equal(await page.locator('#firstmodal').isVisible(), remaining === 0);
-        await page.evaluate(async () => { await deleteAllRecordings(); await loadRecordings(); });
+        assert.equal(await freeLeft(page), String(remaining));
+        assert.equal(await page.locator('#pro-title').textContent(), titles[remaining]);
+        assert.equal(await page.locator('#firstmodal').isVisible(), true);
+        assert.equal(await page.locator('#access-note').isVisible(), false);
+        if (remaining) await page.evaluate(async () => { await deleteAllRecordings(); await loadRecordings(); });
         await page.reload();
         await page.waitForFunction(() => typeof db !== 'undefined' && db);
-        assert.equal(await page.evaluate(() => localStorage.getItem('snoozedRecordingsRemaining')), String(remaining));
+        assert.equal(await freeLeft(page), String(remaining));
     }
     await choose(page, '#soundrecord-btn');
     assert.deepEqual(await page.evaluate(() => testMedia.calls), []);
-    assert.equal(await page.locator('#firstmodal').isVisible(), true);
-    await payLater(page);
-    await start(page, '#soundrecord-btn');
-    assert.equal(await page.evaluate(() => localStorage.getItem('snoozedRecordingsRemaining')), '2');
-    await delay(1100);
-    await stop(page);
+    assert.equal(await page.locator('#access-note').isVisible(), true);
+    // Recordings made for free stay usable.
+    for (const action of ['Play', 'Download']) {
+        assert.equal(await page.locator('.recording-actions a').filter({ hasText: action }).first().isVisible(), true);
+    }
     await page.close();
 });
 
-test('pay later is offered at most ten times; I already paid is always offered and needs a valid key', async () => {
-    const page = await openRecorder({ access: 'locked' });
-    for (let i = 0; i < 10; i++) {
-        assert.equal(await page.locator('#pay-later-btn').isVisible(), false);
-        await page.locator('#pro-options summary').click();
-        assert.equal(await page.locator('#pay-later-btn').isVisible(), true);
-        assert.equal(await page.locator('#restore-btn').isVisible(), true);
-        await page.locator('#pay-later-btn').click();
-        await page.evaluate(() => localStorage.setItem('snoozedRecordingsRemaining', '0'));
+test('a recording that fails to save does not use up a free one', async () => {
+    const page = await openRecorder({ access: 'trial' });
+    await page.evaluate(() => { saveRecording = async () => { throw new Error('Simulated save failure'); }; });
+    await start(page, '#soundrecord-btn');
+    await delay(1100);
+    await page.locator('#stop-btn').click();
+    await page.locator('#recording-error', { hasText: 'could not be saved' }).waitFor();
+    assert.equal(await freeLeft(page), null);
+    await page.close();
+});
+
+test('earlier pay-later users keep what they had left', async () => {
+    const page = await openRecorder({ access: 'trial' });
+    for (const [stored, title] of [['2', '2 free recordings left'], ['0', 'You’ve used your free recordings']]) {
+        await page.evaluate(stored => {
+            localStorage.setItem('payLaterUses', '1');
+            localStorage.setItem('snoozedRecordingsRemaining', stored);
+        }, stored);
         await page.reload();
+        assert.equal(await page.locator('#pro-title').textContent(), title);
     }
-    assert.equal(await page.locator('#firstmodal').isVisible(), true);
+    await page.close();
+});
+
+test('the other choices stay available without pay later, and I already paid needs a valid key', async () => {
+    const page = await openRecorder({ access: 'trial' });
     await page.locator('#pro-options summary').click();
-    assert.equal(await page.locator('#pay-later-btn').isVisible(), false);
-    assert.equal(await page.locator('#pay-later-tip').isVisible(), false);
-    assert.equal(await page.locator('#restore-btn').isVisible(), true);
-    assert.equal(await page.evaluate(() => localStorage.getItem('payLaterUses')), '10');
+    assert.deepEqual(await page.locator('#pro-options .menu-item').evaluateAll(items => items.map(i => i.firstElementChild?.textContent || i.textContent)),
+        ['I already paid', 'Use free version', 'More apps ↗']);
     await page.locator('#restore-btn').click();
     assert.equal(await page.evaluate(() => localStorage.getItem('paymentButtonClicked')), null);
     assert.equal(await page.locator('#license-input').isVisible(), true);
@@ -421,13 +433,12 @@ test('the built-in key rejects keys signed by anyone else, and legacy unlocks ke
     await page.close();
 });
 
-test('external Face Mesh launches share the three-use snooze', async () => {
-    const page = await openRecorder({ access: 'locked' });
+test('opening Face Mesh does not use up a free recording', async () => {
+    const page = await openRecorder({ access: 'trial' });
     await page.evaluate(() => { window.testLaunches = 0; window.open = () => { testLaunches++; }; });
-    await payLater(page);
     for (let i = 0; i < 4; i++) await choose(page, '#facemesh-btn');
-    assert.equal(await page.evaluate(() => testLaunches), 3);
-    assert.equal(await page.locator('#firstmodal').isVisible(), true);
+    assert.equal(await page.evaluate(() => testLaunches), 4);
+    assert.equal(await freeLeft(page), null);
     await page.close();
 });
 
@@ -517,16 +528,15 @@ test('regular screen capture retains 4K constraints, source track, audio and enc
 });
 
 test('webcam-only recording never captures the screen and saves video with audio', async () => {
-    const page = await openRecorder({ access: 'locked' });
-    await payLater(page);
+    const page = await openRecorder({ access: 'trial' });
     await start(page, '#cameraonly-btn');
     assert.deepEqual(await page.evaluate(() => testMedia.calls.map(c => c.kind)), ['camera']);
     assert.ok(await page.evaluate(() => testMedia.calls[0].constraints.audio));
     assert.deepEqual(await page.evaluate(() => combinedStream.getTracks().map(t => t.kind).sort()), ['audio', 'video']);
     assert.equal(await page.locator('#webcam-preview.webcam-preview--full').isVisible(), true);
-    assert.equal(await page.evaluate(() => localStorage.getItem('snoozedRecordingsRemaining')), '2');
     await delay(2200);
     await stop(page);
+    assert.equal(await freeLeft(page), '2');
     const record = await savedRecording(page);
     assert.equal(record.type, 'camera');
     assert.ok(record.size > 1000);
@@ -599,19 +609,18 @@ test('audio-only recording requests only microphone and saves playable audio', a
 
 for (const deny of ['screen', 'camera', 'microphone']) {
     test(`webcam ${deny} cancellation releases devices and allows retry`, async () => {
-        const page = await openRecorder({ deny, access: 'locked' });
-        await payLater(page);
+        const page = await openRecorder({ deny, access: 'trial' });
         await page.locator('#webcamrecord-btn').click();
         await page.waitForFunction(() => !preparing && !recording);
         assert.ok(await page.locator('#recording-error').textContent());
         await assertReleased(page);
         assert.equal(await page.locator('.recording-item').count(), 0);
-        assert.equal(await page.evaluate(() => localStorage.getItem('snoozedRecordingsRemaining')), '3');
+        assert.equal(await freeLeft(page), null);
         await page.evaluate(() => { testMedia.options.deny = null; });
         await start(page, '#webcamrecord-btn');
-        assert.equal(await page.evaluate(() => localStorage.getItem('snoozedRecordingsRemaining')), '2');
         await delay(1000);
         await stop(page);
+        assert.equal(await freeLeft(page), '2');
         await page.close();
     });
 }
@@ -698,12 +707,11 @@ test('native MP4 saves directly and optional conversion produces a seekable H.26
 
 for (const unavailable of ['webmOnly', 'failMp4Start']) {
     test(`H.264 ${unavailable} falls back to native WebM`, async () => {
-        const page = await openRecorder({ width: 640, height: 480, [unavailable]: true, access: 'locked' });
-        await payLater(page);
+        const page = await openRecorder({ width: 640, height: 480, [unavailable]: true, access: 'trial' });
         await start(page, '#record-btn');
-        assert.equal(await page.evaluate(() => localStorage.getItem('snoozedRecordingsRemaining')), '2');
         await delay(1200);
         await stop(page);
+        assert.equal(await freeLeft(page), '2');
         const record = await savedRecording(page);
         assert.equal(record.extension, 'webm');
         assert.match(record.mime, /^video\/webm/);

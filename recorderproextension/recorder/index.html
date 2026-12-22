@@ -16,26 +16,25 @@
                     <h1>Screen Recorder Pro</h1>
                 </header>
 
-                <div id="firstmodal" class="pro-modal">
+                <div id="firstmodal" class="pro-modal" hidden>
                     <div class="pro-main">
                         <div class="pro-copy">
-                            <h2 class="modal-title">Buy once. Record unlimited.</h2>
-                            <p class="pro-offer">Unlimited recording time and all Pro features. One payment of $5, no subscription.</p>
+                            <h2 id="pro-title" class="modal-title"></h2>
+                            <p id="pro-offer" class="pro-offer"></p>
                         </div>
                         <div class="pro-actions">
                             <a id="spay" class="welcome-action welcome-action--primary" href="https://buy.stripe.com/fZe8wR3ahc72fwQ3ci">Get Pro · $5</a>
                             <details id="pro-options" class="dropdown">
                                 <summary>Other choices</summary>
                                 <div class="dropdown-menu">
-                                    <button id="pay-later-btn" class="menu-item" type="button">
-                                        <span class="menu-title">I'll pay later</span>
-                                        <span id="pay-later-tip" class="menu-detail">Remind me after 3 recordings</span>
-                                    </button>
                                     <button id="restore-btn" class="menu-item" type="button">
                                         <span class="menu-title">I already paid</span>
                                         <span class="menu-detail">Enter your license key</span>
                                     </button>
-                                    <a class="menu-item" href="https://chromewebstore.google.com/detail/recorder/ghdjpebhfgblckpkcfnegpalknklahkl?hl=en">Use free version</a>
+                                    <a class="menu-item" href="https://chromewebstore.google.com/detail/recorder/ghdjpebhfgblckpkcfnegpalknklahkl?hl=en">
+                                        <span class="menu-title">Use free version</span>
+                                        <span class="menu-detail">Recorder: screen and microphone only</span>
+                                    </a>
                                     <a class="menu-item" href="https://lessontime.ai/">More apps ↗</a>
                                 </div>
                             </details>
